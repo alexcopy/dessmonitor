@@ -1,0 +1,327 @@
+TASK 0087 — INDEPENDENT SEASONAL UTILITY / SBU PLAN REVIEW
+
+VERDICT: REJECTED
+
+VERIFIED REPOSITORY STATE
+
+HEAD: ecec975f4c8d5856c2accbeab0fc93df4947d396
+Branch: feat/0087-seasonal-utility-sbu-cycle
+The index was empty. At review start, the only untracked files were the
+Task 0086 PLAN.txt and Task 0087 PLAN.txt. Task 0086 SHA-256 remains
+b9af0a9b58161fbf407b926cb8cbd26b70e6d2798222fccc9113cdc79a62e511; it was
+not modified. This review writes only this PLAN_REVIEW.txt.
+
+REVIEW BASIS
+
+Read the full Task 0087 plan and both project governance standards. Inspected
+the current BatteryChargeController, Task 0076 interlock/adaptive policy,
+Task 0083 UtilityHoldCoordinator and live transport, Task 0084 coordinator,
+Task 0085 runtime plan/review, Task 0080 shadow coordinator, winter runtime
+and SagLearner paths, plus the untracked Task 0086 plan. Findings below are
+based on the plan and current repository code, not on plan formatting.
+No tests, DESS requests, database connections, hardware commands, settings,
+production configuration or deployment actions were used.
+
+BLOCKERS
+
+1. CHARGER / OUTPUT ORDER LEAVES THE ORIGINAL SBU CONFLICT OPEN
+
+PLAN.txt lines 117–124 say to request and read back Solar + Mains, then use
+the Utility-hold authority. This order is not protective at the moment grid
+charging begins. The current run path calls BatteryChargeController first;
+the post-charge callback and Utility hold execute afterward. In
+app/service/battery_charge_controller.py, _request_mode can request Solar +
+Mains while output priority is still SBU. The callback may only see the
+resulting charger state on a later successful DESS response. The existing
+UtilityHoldCoordinator then performs its separate Utility write. This creates
+a period where the exact mismatch the plan targets remains active; charging-
+induced voltage recovery can occur while output priority is still SBU.
+
+Smallest correction: define normal discretionary recovery as a gated sequence
+that first establishes and independently reads back Utility, then requests
+Solar + Mains, then verifies both settings. Preserve immediate emergency
+charging precedence as an explicit exception: issue no voluntary delay to
+emergency recovery, expose GRID_CHARGING_ACTIVE_WITH_SBU immediately, request
+Utility through the existing safe path as soon as authorized, and keep the
+conflict/degraded state observable until verified. Add fake integration tests
+for both ordered normal recovery and the emergency exception, including Utility
+write refusal/timeout and a delayed charger readback. Do not imply atomicity.
+
+2. ACTIVE SEASONAL RECOVERY IS NOT DEFINED TO SURVIVE THE ENTRY WINDOW
+
+The existing BatteryChargeController defaults seasonal_topup to 02:00–07:00
+and recomputes eligibility from the current time on each tick. Its active
+long_night_topup path requests Solar + Mains only while that window is active;
+when it closes, the controller releases to Solar only and returns to idle.
+PLAN.txt lines 112–124 do not distinguish a new-session entry window from an
+already-authorized recovery session. There is no rule to retain the session
+until a safe completion/abort condition after 07:00. As written, the plan can
+reproduce abandonment of incomplete seasonal recovery.
+
+Smallest correction: specify and persist a recovery-session latch. The 02:00–
+07:00 window gates session start only; once started, the approved recovery
+continues outside the entry window until explicit readiness/release criteria,
+a safety abort, manual override or emergency precedence ends it. State which
+policy command is maintained during continuation, how shutdown/restart resumes
+or safely reconciles it, and what happens if the evidence becomes stale.
+Add boundary tests just before/at/after window close and restart during an
+incomplete session. Keep emergency charging behavior unchanged.
+
+3. THE REQUIRED SBU RETURN EXECUTOR IS NOT SPECCED AS A DISTINCT AUTHORITY
+
+The plan correctly says existing output transport permits only Utility
+(PLAN.txt lines 51–57) and existing runtime coordination blocks SBU return.
+The actual LiveDessTransport.write_output_priority() rejects every key except
+the advertised Utility key; UtilityHoldCoordinator has no restore-SBU method.
+The fake-only EASUNOutputActuator is not a live execution path. Yet lines
+177–185 and 210–213 propose extending the exact transport and the shared
+executor without defining a distinct SBU return executor/authorization type.
+This leaves an unsafe ambiguity: either SBU is added to a one-way protective
+Utility path, or the promised return path does not exist. It also risks treating
+the shared command journal's Utility semantics as sufficient for the opposite,
+voluntary transition.
+
+Smallest correction: specify a separately typed, disabled-by-default SBU
+return executor and authorization, separate from UtilityHoldAuthorization and
+its one-way API. Define its exact target allowlist, independent reserve and
+Task 0086 eligibility binding, immediate prewrite rechecks, shared cross-process
+lock/journal serialization, idempotency, one-write/no-retry behavior, readback,
+UNKNOWN reconciliation, manual disable/override, command budget, and audited
+failure path. Preserve one shared arbiter/journal so the two typed executors
+cannot race; do not broaden UtilityHoldCoordinator. Keep active execution
+behind separate operator approval and commissioning. Add its concrete files to
+the reviewed file map, or require an approved amendment before coding them.
+
+4. COMPLETE LIFECYCLE STATE / RESTART CONTRACT IS INCOMPLETE
+
+The plan gives seven numbered phases but does not define each as a complete
+state with explicit entry, exit, reasons/observable output, durable transition,
+and restart recovery. In particular RECOVERY_REQUIRED, GRID_CHARGE_PENDING,
+READY_CANDIDATE, SBU_RETURN_PENDING and BATTERY_TRIAL have no explicit durable
+re-entry rules or transition outcomes after timeout, process restart, stale
+measurements, changed settings, or an unresolved command. The plan says to
+persist a session ID, command budget, failure count and lockout, but identifies
+no durable session-state owner or representation; the existing output command
+journal records individual intents and is not by itself a specified lifecycle
+store. The current 0086 plan is unapproved/untracked, so it cannot be treated as
+a delivered source of eligibility or restart state.
+
+Smallest correction: add a compact state-transition table covering the stated
+sequence (including SHORT_DAY_DETECTED, BATTERY_READY, CONTROLLED_SBU_RETURN,
+SBU_STABLE_OPERATION and FAILED_TRIAL_LOCKOUT), with entry/exit predicates,
+observable reason/status, durable owner, and restart/uncertain-outcome behavior.
+Name the existing or separately approved durable state mechanism and state its
+compatibility/migration requirements. Explicitly gate SBU return on an approved
+0086 result; until that artifact and implementation exist, the positive path
+must remain unavailable and the full-cycle acceptance cannot be claimed. If
+0087 must own a substitute, obtain a plan amendment before coding it.
+
+5. REQUIRED NOVEMBER 20–23 REFERENCE TESTS ARE ABSENT
+
+PLAN.txt's validation list at lines 232–239 has general synthetic cases but
+omits the required November 20–23 reference scenarios, especially the
+successful manual recovery observed November 23. A repository search found no
+such dated records or scenario fixture in the current tree. The plan also does
+not identify an approved source/export for these observations. Therefore a
+coder cannot implement the required replay tests without fabricating evidence
+or silently substituting unrelated simulations.
+
+Smallest correction: identify the approved fixture/source path and provenance
+for November 20–23, including the November 23 manual recovery, or explicitly
+require the operator to supply a sanitized, read-only fixture before coding.
+List the expected replay assertions and ensure a manual recovery is labelled
+manual/external, never an application-issued command. Keep replay outcomes
+separate from measured physical improvement.
+
+SAFETY AND ARCHITECTURE ASSESSMENT
+
+The plan has sound safety principles: short daylight is only an opportunity;
+reserve, BMS limits and exact device facts are not guessed; voltage rebound and
+reported SOC cannot independently authorize SBU; charger-source and output
+priority are distinct fields; emergency charging outranks voluntary timing;
+reported settings are not physical mode proof; active stages are separated
+from commissioning; and failed/uncertain writes must not retry blindly.
+The existing Utility executor has durable intent, race checks, readback and a
+separate authorization. Those controls are useful for Utility protection but
+do not supply a reviewed SBU return authority.
+
+Task 0086 was preserved. Its current untracked plan is not an approved result;
+the Task 0087 plan acknowledges that fact, but the complete positive lifecycle
+remains dependent on a future approved eligibility source. No synthetic or
+imported evidence should be promoted to production verification.
+
+TEST COVERAGE ASSESSMENT
+
+No application tests were run because this is a plan-only review and there is
+no implementation diff. Static and governance checks were run. The plan's
+future test list covers many useful isolated conditions, but not the required
+November 20–23 reference cases, session continuation after the entry window,
+pre-Utility ordering, or the distinct return executor lifecycle. These are
+acceptance gaps, not requests for redundant coverage.
+
+VALIDATION
+
+- Required preconditions: branch and HEAD verified; index empty; existing
+  untracked Task 0086 and 0087 plans preserved.
+- Task 0086 SHA-256: unchanged at the value recorded in PLAN.txt.
+- scripts/check-repo-safety.sh: passed, zero errors/warnings.
+- scripts/check-project-memory.sh: failed on pre-existing Task 0085 directory,
+  which is marked PRECOMMIT_COMPLETE but lacks reviews/PLAN_REVIEW.txt and
+  CODER_REPORT.txt. It does not identify a Task 0087-specific error. Task 0087
+  remains a planning draft pending this review.
+- No implementation tests or compilation were applicable.
+- No hardware, DESS/Tuya, production database, secrets or deployment access.
+
+REQUIRED CORRECTIONS BEFORE APPROVAL
+
+Resolve blockers 1–5 in a revised Task 0087 plan, preserve Task 0086 unchanged,
+and obtain a fresh independent review. No implementation may begin under the
+current plan because the requested end-to-end seasonal sequence is not yet a
+complete, executable, testable safety contract.
+
+IMPLEMENTATION READINESS: NOT READY
+AUTHORIZATION BOUNDARY: This review authorizes no implementation, active
+feature flag, DESS/Tuya request, hardware command, commissioning, deployment,
+commit or push.
+
+
+INDEPENDENT RE-REVIEW — REVISED PLAN
+
+Review date: 2026-11-25
+Reviewed the complete revised PLAN.txt against findings 1–5 above. The
+original verdict and findings are retained as the audit history; this section
+records the current review of the plan revision only.
+
+VERDICT: CHANGES REQUIRED
+
+FINDING 1 — COMMAND ORDER: CLOSED
+
+The normal path now establishes and reads back Utility before allowing the
+BatteryChargeController to request discretionary Solar + Mains. The narrow
+SeasonalRecoveryUtilityAuthorization is separate from generic post-charge
+hold authorization and shares the output arbiter. The pre-charge hook is
+specified at PLAN.txt lines 57–61 and 134–146. Emergency charging bypasses
+that gate and preserves an observable conflict if Utility cannot be verified
+(PLAN.txt lines 151–160). This resolves the ordering defect without claiming
+atomicity.
+
+FINDING 2 — SESSION AFTER ENTRY WINDOW: CLOSED
+
+The 02:00–07:00 interval gates only new session entry. An authorized session
+remains latched after 07:00 through verified completion or listed abort
+conditions; restart, stale evidence, Utility hold and boundary tests are
+specified (PLAN.txt lines 162–174, 189–191, 405–406). This resolves the
+abandonment-on-window-close gap.
+
+FINDING 3 — DISTINCT SBU AUTHORITY: CLOSED
+
+The plan now requires disabled-by-default SbuReturnExecutor and distinct
+SbuReturnAuthorization, exact output-field/key allowlisting, independent
+0086 and reserve gates, immediate prewrite checks, shared serialization and
+journal, a single write, readback, no retry on UNKNOWN, manual disable and
+operator audit (PLAN.txt lines 286–317, 370–374). UtilityHoldCoordinator is
+not widened to issue SBU. Active enablement remains separately commissioned.
+
+FINDING 4 — LIFECYCLE / RESTART CONTRACT: CLOSED
+
+The plan names lifecycle states, entry/exit outcomes, reasons and restart
+handling (PLAN.txt lines 176–241), and places the minimum versioned per-device
+state in the existing PostgresJournal subsystem with one additive migration
+(PLAN.txt lines 273–284, 375–381). It correctly keeps the positive SBU path
+blocked unless approved Task 0086 eligibility is delivered or the plan is
+separately amended. The unavailable current reserve source is a real-world
+prerequisite and is not weakened by this revision.
+
+FINDING 5 — NOVEMBER REFERENCE SCENARIOS: OPEN
+
+The revised plan accurately says there is no verified Nov 20–23 export in the
+repository and labels synthetic evidence as non-historical (PLAN.txt lines
+243–259). However, only the Nov 23 manual/external recovery pattern is
+described. The required Nov 20, 21 and 22 scenario content and expected
+date-specific assertions are not stated, while validation line 422 still
+requires “the explicitly labelled Nov 20–23 scenarios described above”; no
+such three scenarios are described above. Stage A also requires replaying
+“historical winter and summer data” without identifying any available source
+or specifying the synthetic fallback (PLAN.txt lines 321–326). The coder
+cannot produce traceable date-specific replay fixtures from the current plan
+without inventing the missing scenarios or labeling generic cases as
+historical.
+
+Minimum correction: record that no verified export and no operator scenario
+descriptions for Nov 20–22 are available. Either require the operator to
+supply sanitized source/scenario summaries before date-specific replay, or
+remove unsupported Nov 20–22 date labels and require generic, explicitly
+synthetic tests for the stated behaviors. Keep the Nov 23 trace limited to the
+operator-described manual/external pattern. Change Stage A to replay verified
+historical inputs only when supplied; otherwise use the labeled synthetic
+suite. Do not fabricate telemetry or expected physical outcomes.
+
+VALIDATION
+
+- Preconditions: HEAD ecec975f4c8d5856c2accbeab0fc93df4947d396;
+  branch feat/0087-seasonal-utility-sbu-cycle; index empty. Existing untracked
+  Task 0086 and Task 0087 artifacts preserved.
+- Task 0086 PLAN.txt SHA-256 remains
+  b9af0a9b58161fbf407b926cb8cbd26b70e6d2798222fccc9113cdc79a62e511.
+- scripts/check-repo-safety.sh: PASS, zero errors and warnings.
+- scripts/check-project-memory.sh: FAIL due only to the pre-existing
+  0085-connect-output-priority-runtime directory, missing
+  reviews/PLAN_REVIEW.txt and CODER_REPORT.txt while marked PRECOMMIT_COMPLETE.
+  Task 0087 is reported as PLANNING COMPLETE structurally; this does not imply
+  approval of this plan.
+- python3 -m unittest tests.test_project_memory_gate: 14 passed, 1 failed;
+  the sole failure is test_repository_gate_passes, which reproduces the same
+  Task 0085 gate rejection.
+- git diff --no-index --check /dev/null PLAN.txt emitted no whitespace
+  diagnostics (exit 1 reflects that the untracked file differs from /dev/null);
+  an explicit trailing-whitespace scan was clean.
+- No application tests apply to this plan-only review. No production,
+  database, DESS/Tuya, hardware or deployment access occurred.
+
+REMAINING BLOCKER
+
+Finding 5 only: define a provenance-safe Nov 20–23 fixture plan without
+inventing unspecified Nov 20–22 scenarios, and make the Stage A replay source
+or synthetic fallback explicit. Until corrected and independently re-reviewed,
+the plan is not approved and implementation must not begin.
+
+CURRENT AUTHORIZATION BOUNDARY: No implementation, feature enablement,
+DESS/Tuya request, hardware command, commissioning, deployment, commit or
+push is authorized.
+
+
+FOCUSED RE-REVIEW — FINDING 5 CORRECTION
+
+Review date: 2026-11-25
+Scope: only the revised reference-data provenance and Stage A replay fallback.
+The prior rejected verdict and all five original findings above are preserved
+as review history.
+
+FINDING 5: CLOSED
+
+The revised plan now explicitly states that no verified Nov 20–23 export or
+Nov 20–22 operator summaries are available, prohibits invented or date-labelled
+replay for those days, and defines generic synthetic winter cases with
+non-historical fixture metadata (PLAN.txt lines 243–254). It keeps Nov 23 as
+one synthetic operator-described manual/external-origin scenario, without
+claiming raw telemetry or physical outcome, and requires test-only approved
+evidence for any positive eligibility assertion (lines 256–265). Stage A now
+uses verified historical exports only when supplied and otherwise runs generic
+synthetic winter/summer scenarios clearly labelled as synthetic (lines
+327–336). Validation likewise no longer asks for unspecified Nov 20–22 event
+scenarios (lines 432–435).
+
+This resolves the provenance gap without fabricating event details. The
+synthetic cases are regression tests, not historical replay evidence.
+
+CURRENT VERDICT: APPROVED
+
+All five findings from the original review are closed by the revised plan.
+Approval applies to the planning artifact only. It does not claim Task 0086
+eligibility is available, authorize implementation outside the reviewed file
+map, or authorize live output control, commissioning, hardware access or
+deployment. The existing operator/hardware gates remain mandatory.
+
+Focused validation: inspected the corrected plan sections and confirmed the
+Git index remains empty. No code, test, database, hardware or production
+operation was performed for this focused re-review.

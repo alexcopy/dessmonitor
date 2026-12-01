@@ -35,6 +35,7 @@ class FakeDiagnostics:
     def __init__(self):
         self.observed = None
         self.executed = 0
+        self.coordination_status = {}
 
     def observe_coordination(self, *args, **kwargs):
         self.observed = kwargs
@@ -42,6 +43,9 @@ class FakeDiagnostics:
     async def execute_utility_hold(self, executor):
         self.executed += 1
         return None
+
+    def update_coordination_status(self, **fields):
+        self.coordination_status.update(fields)
 
 
 class RuntimeUtilityHoldTests(unittest.TestCase):
@@ -54,6 +58,7 @@ class RuntimeUtilityHoldTests(unittest.TestCase):
             asyncio.run(runtime.tick(
                 diagnostics, SimpleNamespace(working_state="Line Mode"),
                 received_at=NOW, evaluated_at=NOW, fingerprint="fingerprint"))
+            sbu_result = asyncio.run(runtime.attempt_sbu_return())
         self.assertEqual(runtime.transport.calls, ["catalogue", "charger", "priority"])
         charger = diagnostics.observed["charger_observation"]
         priority = diagnostics.observed["priority_observation"]
@@ -63,6 +68,12 @@ class RuntimeUtilityHoldTests(unittest.TestCase):
         self.assertTrue(priority.catalogue_verified)
         self.assertTrue(priority.readback_verified)
         self.assertEqual(diagnostics.executed, 1)
+        self.assertEqual(diagnostics.coordination_status["sbu_return_status"], "BLOCKED")
+        self.assertEqual(diagnostics.coordination_status["sbu_return_reason"], "BATTERY_ELIGIBILITY_UNAVAILABLE")
+        self.assertFalse(diagnostics.coordination_status["sbu_executor_enabled"])
+        self.assertEqual(diagnostics.coordination_status["seasonal_utility_authorization"], "READY")
+        self.assertEqual(sbu_result.reason, "BATTERY_ELIGIBILITY_UNAVAILABLE")
+        self.assertFalse(runtime.sbu_authorization.ready)
 
     def test_catalogue_verification_rejects_extra_or_aliased_values(self):
         valid = {"id": "los_output_source_priority", "item": [

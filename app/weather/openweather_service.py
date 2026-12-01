@@ -149,6 +149,24 @@ class OpenWeatherService:
         shared_state["forecast_clouds_pct"] = (
             hourly[0].get("clouds") if hourly else None
         )
+        # Task 0088: one response-bound forecast record. valid time comes from
+        # the entry's own dt and the response's own slot spacing; the provider
+        # gives no model issue time, so only the response calculation time
+        # (current.dt) is recorded, labelled as such.
+        forecast_evidence = None
+        if (len(hourly) >= 2 and isinstance(hourly[0], dict) and isinstance(hourly[1], dict)
+                and type(current.get("dt")) is int and type(hourly[0].get("dt")) is int
+                and type(hourly[1].get("dt")) is int):
+            rain = hourly[0].get("rain")
+            forecast_evidence = {
+                "response_calculated_at": utc_instant(current.get("dt")),
+                "slot_start": utc_instant(hourly[0].get("dt")),
+                "next_slot_start": utc_instant(hourly[1].get("dt")),
+                "clouds_pct": hourly[0].get("clouds"),
+                "precipitation_probability": hourly[0].get("pop"),
+                "rain_mm": rain.get("1h") if isinstance(rain, dict) else None,
+            }
+        shared_state["forecast_evidence"] = forecast_evidence
 
         # ========== ПРОГНОЗ DAILY ==========
         daily = data.get("daily", [])

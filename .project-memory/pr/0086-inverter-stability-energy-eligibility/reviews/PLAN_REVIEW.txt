@@ -1,0 +1,296 @@
+TASK 0086 — INDEPENDENT PLAN REVIEW
+
+VERDICT: REJECTED
+
+Review date: 2026-11-25
+Reviewed artifact: .project-memory/pr/0086-inverter-stability-energy-eligibility/PLAN.txt
+Reviewed PLAN.txt SHA-256: b9af0a9b58161fbf407b926cb8cbd26b70e6d2798222fccc9113cdc79a62e511
+Implementation readiness: NOT READY for a trusted positive battery-readiness result or Task 0087 SBU integration.
+
+REVIEW SCOPE AND GOVERNANCE
+
+This review is limited to whether the existing Task 0086 plan can deliver a
+trustworthy, implementable readiness result for the approved Task 0087 SBU
+return workflow. No code, plan, Task 0087 file, configuration, migration,
+database, hardware or production artifact was changed. Only this canonical
+review artifact was created.
+
+The repository requires this artifact at
+.project-memory/pr/0086-inverter-stability-energy-eligibility/reviews/PLAN_REVIEW.txt
+under AGENT_STANDARD.txt sections 2, 4 and 5. The repository is currently on
+feat/0087-seasonal-utility-sbu-cycle at ecec975f4c8d5856c2accbeab0fc93df4947d396,
+with uncommitted Task 0087 work. The Task 0086 plan names
+feat/0086-inverter-stability-energy-eligibility, but that local branch does not
+exist. The existing alternate review worktree is detached and has unrelated
+uncommitted edits, so it was not used. No branch switch, file move or worktree
+change was made. This content review is not evidence that the Task 0086 branch
+or planning commit exists.
+
+The Task 0086 plan hash was checked before and after review and is unchanged.
+Task 0087 implementation changes were preserved. The Task 0087 approved plan
+and review and its current CODER_REPORT.txt were read for interface and scope
+compatibility.
+
+VERIFIED BATTERY EVIDENCE SOURCES
+
+- DESS inverter voltage: present as Battery Voltage in app/api.py DeviceData
+  and the existing DESS response mapping. It is inverter-reported, not an
+  independent battery reserve measurement. Freshness is bounded by local
+  receipt time; device measurement-time semantics are unverified.
+- DESS charge/discharge current: present as Battery Charging Current and
+  Battery Discharge Current. These are inverter-reported channels. The
+  application documents their source semantics as unverified; they are not
+  independent BMS/shunt current evidence.
+- DESS Battery Capacity: present and mapped to battery_capacity, displayed as
+  a percentage and treated as reported SOC by application code. Its accuracy,
+  calibration and relation to usable capacity are not verified. It cannot be
+  treated as a battery-capacity or reserve measurement.
+- Battery temperature: unavailable in the inverter metrics schema and absent
+  from DeviceData. No battery-temperature source is connected.
+- Independently verified usable reserve in Wh: unavailable. No BMS or shunt
+  telemetry adapter, device path, authentication contract or current source
+  exists in the inspected runtime. IndependentReserveEvidence and
+  ReserveObservation are structural data types; their own documentation says
+  the evaluator does not attest authenticity. The runtime winter adapter sets
+  independent_reserve_evidence=None and energy=None and adds
+  RUNTIME_TRUSTED_RESERVE_INTEGRATION_ABSENT. Synthetic test fixtures using
+  BMS_SHUNT labels are not a connected source.
+- Battery identity: DESS device identity fields identify the inverter/API
+  device. No connected source binds a separately verified battery-bank
+  identity, configuration or calibration to those fields.
+- Timestamps: DESS timestamp/gts is parsed, but the source contract is not
+  verified. Winter diagnostics sets observed_at=None and uses response
+  received_at for freshness; Timescale collection time is not measurement
+  time. No independently established BMS/shunt sample time or source sample
+  identifier is available.
+- Load, PV and mode: inverter-reported output watts, PV watts and Line/Invert
+  observations are available for shadow trajectory analysis. They can support
+  measured-load/sag diagnostics but cannot establish usable reserve by
+  themselves. Tuya loads are managed loads, not a complete inverter output
+  measurement.
+
+Relevant implementation paths inspected include app/api.py:27-53 and
+159-170; app/control/winter_runtime_diagnostics.py:216-240, 253-280 and
+293-294; app/control/winter_energy_intelligence.py:198-236 and 379-438; and
+app/control/online_output_learning.py:994-1001 and 1346-1352. Repository
+search found no connected BMS/shunt or battery-temperature integration.
+
+PROPOSED ELIGIBILITY CONTRACT ASSESSMENT
+
+The plan has useful conservative shadow states, including UNKNOWN,
+HOLD_UTILITY, WAIT_FOR_RECOVERY and BATTERY_READY_CANDIDATE. It correctly says
+that a candidate is advisory, unknown evidence must hold, voltage rebound is
+not recharge proof, reported SOC is insufficient, and missing reserve must
+fail closed (PLAN.txt lines 101-142, 201-205).
+
+That is not yet the typed result Task 0087 needs. The plan does not define an
+explicit three-state ELIGIBLE / INELIGIBLE / UNKNOWN assessment with a stable
+schema, a producer, or a consumer contract. BATTERY_READY_CANDIDATE is an
+advisory model state, not an authenticated battery-use eligibility result.
+The plan also does not bind a result to the exact battery, current DESS
+observation, Task 0076 interlock snapshot and active Task 0087 recovery
+session. Its Phase 3 describes shadow arbitration and operator review, while
+Phase 4 hardware-specific execution is explicitly not authorized. Therefore
+the plan cannot safely lift Task 0087's BATTERY_ELIGIBILITY_UNAVAILABLE
+blocker.
+
+Task 0087 explicitly requires independent BMS/shunt reserve evidence and says
+the positive return authority is unavailable without it (PLAN.txt lines
+88-90 and 126-133). Its SbuReturnExecutor requires approved Task 0086
+eligibility and independent reserve immediately before a write (lines
+306-320). “Consume an approved 0086 result where available” is an ownership
+statement, not a defined interface. The Task 0087 CODER_REPORT.txt likewise
+lists identity, provenance, measurement and receipt timestamps, reserve
+limits, continuity, reasons and interlock binding as future requirements; it
+does not identify an existing Task 0086 object that supplies them.
+
+27.0–27.1 V TARGET REVIEW
+
+The Task 0086 plan does not establish 27.0–27.1 V as an approved setting or
+SBU threshold. It labels 27.0, 27.5 and other values as research examples and
+forbids treating them as safe settings (PLAN.txt lines 104-107 and 132-133).
+The 27.5 V test is a synthetic rapid-sag scenario, not a default. This is
+consistent with the instruction not to reintroduce 27.5 V as the winter
+recovery target.
+
+Task 0087's approved plan says the operator-proposed 27.0–27.1 V range may be
+one recovery-completion criterion only after battery/BMS and charger limits
+are independently verified and approved; it is not a reserve substitute or
+SBU permission (Task 0087 PLAN.txt lines 162-170). Task 0086 should preserve
+that distinction if it references the range: milestone only, no readiness
+grant from voltage alone. No verified battery limits presently support using
+either value operationally.
+
+FEASIBILITY AND ACTIONABLE BLOCKERS
+
+1. Missing real evidence source. The plan documents that BMS/shunt reserve is
+   unavailable but does not identify an existing connection or a feasible
+   approved adapter to one. Phase 2 proposes forecasting PV, expected load
+   and retained reserve while also forbidding a new reserve authority; no
+   source can currently supply retained usable energy. A typed wrapper around
+   synthetic or caller-asserted values would not fix this. Before a positive
+   eligibility implementation is planned, the operator must provide an
+   identified, already-existing BMS/shunt source and its read-only interface,
+   battery binding, units, sample-time/authentication semantics, calibration,
+   approved usable-energy limits and failure behavior. If none exists, the
+   positive eligibility goal must remain explicitly deferred; the only
+   implementable result is UNKNOWN/HOLD.
+
+2. Missing producer-consumer contract. Revise the plan to specify a typed,
+   immutable assessment consumed by Task 0087. It needs an explicit
+   ELIGIBLE/INELIGIBLE/UNKNOWN state; verified battery and source identity;
+   reserve value and units; evidence provenance and validation outcome;
+   measurement and receipt times, freshness/expiry and continuity; approved
+   limits; loaded sag and load/PV constraints; reason codes; the exact Task
+   0076 interlock snapshot binding; and the active Task 0087 session binding.
+   Stale, mismatched, missing, contradictory or unknown fields must make the
+   result non-eligible. A result must be recomputed or invalidated on restart
+   and immediately before any SBU attempt. It must not be represented by
+   caller-controlled verified/eligible booleans or labels. Task 0087 must
+   consume this exact result through a named interface and still apply its
+   independent command authorization and readback gates.
+
+3. Missing eligibility-specific test cases. Add explicit tests for a verified
+   positive source-backed result; insufficient reserve; no source; stale
+   evidence; battery identity mismatch; interlock snapshot mismatch; restart
+   invalidation; 27.1 V with insufficient reserve; and fake-transport
+   consumption by Task 0087. UNKNOWN must be asserted as not eligible. The
+   current matrix covers many conservative shadow scenarios, but does not
+   specify these identity/binding/consumer cases (PLAN.txt lines 278-298).
+   Any positive fixture must be synthetic and labelled test-only; it must not
+   be described as proving production evidence or integration.
+
+4. Branch/governance setup is incomplete. There is no local
+   feat/0086-inverter-stability-energy-eligibility branch, and the existing
+   plan records its initial branch as master. Create/use the dedicated branch
+   only in the Task 0086 planning workflow after preserving the current
+   Task 0087 worktree; no branch change is authorized by this review.
+
+SAFETY FINDINGS
+
+- Strong and consistent shadow-only boundary: no DESS/Tuya writer, no
+  automatic SBU, no output-threshold inference, no learned safety limits and
+  no use of voltage rebound or reported SOC as reserve proof.
+- Existing emergency charging, manual control, Task 0076 interlock and
+  Task 0078 fail-closed reserve behavior are correctly protected.
+- No BMS/shunt or battery-temperature source was invented or assumed in this
+  review. No production-readiness claim is supported by the available data.
+- ADR-0003 supports shadow/advisory evaluation before any physical control.
+  Proposed ADR-0004 further requires read-only 0078 diagnostics and forbids
+  promoting absent reserve to battery eligibility. The plan is aligned with
+  those safety constraints, but alignment alone does not supply the missing
+  source or Task 0087 contract.
+
+VALIDATION AND ENVIRONMENTAL LIMITATIONS
+
+- Current branch: feat/0087-seasonal-utility-sbu-cycle.
+- Current HEAD: ecec975f4c8d5856c2accbeab0fc93df4947d396.
+- Task 0086 PLAN.txt SHA-256 before/after review:
+  b9af0a9b58161fbf407b926cb8cbd26b70e6d2798222fccc9113cdc79a62e511.
+- scripts/check-repo-safety.sh: PASS, zero errors/warnings.
+- git diff --check: PASS.
+- scripts/check-project-memory.sh: FAILS on the pre-existing
+  0085-connect-output-priority-runtime directory, marked PRECOMMIT_COMPLETE
+  but missing reviews/PLAN_REVIEW.txt and CODER_REPORT.txt. This is separate
+  from Task 0086's planning draft and is not caused by this review.
+- No application tests were run: this is a plan-only review with no code diff.
+- No DESS/Tuya requests, production data changes, database access, hardware
+  commands, deployment, credential use, staging, branch switch or commit.
+
+FINAL DISPOSITION
+
+REJECTED. The plan is technically sound as a conservative shadow/replay
+analysis plan, but it does not offer a feasible, source-backed route to a
+positive trusted battery-readiness result or a defined result interface for
+Task 0087. The repository currently supports only an honest UNKNOWN/HOLD
+result. Preserve BATTERY_ELIGIBILITY_UNAVAILABLE and disabled SBU execution.
+
+Re-review is appropriate only after the plan identifies a real approved
+independent reserve source or explicitly limits the deliverable to an
+UNKNOWN-only diagnostic contract, defines the Task 0087 assessment binding,
+and adds the eligibility-specific tests above. This review authorizes no
+implementation, hardware command, commissioning, deployment, commit or push.
+
+SCOPED INDEPENDENT RE-REVIEW — REVISED PLAN
+
+CURRENT VERDICT: APPROVED — PLANNING AND ADVISORY SCOPE ONLY
+
+Reviewed revised PLAN.txt SHA-256:
+dc640b081ca7c8f9f22ed0a772636159e379dca718e2dd71eac53446c27d583
+
+The original rejection and its findings above remain the historical review of
+the earlier plan. This verdict applies only to the revised plan identified by
+the hash above. The revision explicitly supersedes conflicting original target
+contract wording. No planning commit exists for this untracked artifact, so the
+post-planning-commit artifact lock in AGENT_STANDARD.txt section 4 and
+ORCHESTRATOR_STANDARD.txt section 5 has not attached. A plan-review agent may
+record this re-review here; no alternative approval artifact is created.
+
+FINDING 1 — RESERVE SOURCE: RESOLVED FOR ADVISORY SCOPE
+
+The revision explicitly records that no authenticated, calibrated BMS/shunt
+source is connected. VERIFIED_RESERVE_ELIGIBLE is unavailable without one;
+structural records, source labels, synthetic inputs and caller booleans cannot
+prove reserve. A separate BOUNDED_TRIAL_CANDIDATE conveys no reserve or
+capacity claim and is advisory only. It does not unlock the Task 0087 SBU
+executor. The missing production evidence source remains a real dependency,
+not a finding that has been solved by this plan.
+
+FINDING 2 — ASSESSMENT CONTRACT: RESOLVED FOR ADVISORY SCOPE
+
+The revised plan identifies evaluate_output_policy as producer and
+evaluate_coordinated_control as read-only consumer of an immutable
+BatteryTrialAssessment. It defines result classes, reasons, identity,
+session and interlock bindings, evidence provenance, times, freshness,
+continuity, policy revision and expiry. Mismatch, restart, changed settings,
+stale or contradictory evidence invalidate positive candidates. The existing
+0087 boolean SbuReturnEvidence is expressly not this contract. No production
+eligibility or executable command follows from the advisory candidate.
+
+FINDING 3 — TEST COVERAGE: RESOLVED FOR PLANNING SCOPE
+
+The revised synthetic matrix and contract guards cover missing or insufficient
+reserve, test-only positive reserve evidence, freshness, identity/session and
+interlock mismatch, restart invalidation, the 27.0–27.1 V milestone without
+reserve proof, and a labelled fake consumer. It also specifies sample gaps,
+threshold boundaries, severe sag, telemetry loss and restart outcomes. The
+coder must make those individual cases explicit in tests, including a 27.1 V
+sample without sufficient evidence; synthetic fixtures do not prove a source
+is connected or a command is safe.
+
+FINDING 4 — BRANCH GOVERNANCE: STILL AN OPERATIONAL PREREQUISITE
+
+The revised plan accurately identifies the current 0087 branch and uncommitted
+work and says the dedicated 0086 branch is absent. Review in this checkout
+preserves that work. Establish the appropriate isolated branch and separate
+planning commit through the repository workflow before a coder stage; this
+scoped review does not create either or waive the planning-commit gate.
+
+TASK 0087 EXECUTION AMENDMENT REQUIRED
+
+Before a controlled SBU trial, a separately planned and independently reviewed
+0087 amendment must define a distinct trial authorization and consumer bound
+to the expiring 0086 assessment, without reclassifying the trial as verified
+reserve. It must specify current device/session/interlock binding, fresh
+Solar-only and Utility readbacks, commissioned limits and backup behavior,
+operator authorization, shared journal/lock and command budget, immediate
+prewrite rechecks, audited single-write readback, uncertain outcome and restart
+reconciliation. It must also define a separately typed protective Utility
+executor for Solar-only charging, durable failure/lockout before fallback,
+and no blind retry or opposite write after an uncertain outcome. Equipment
+commissioning and explicit operator enablement remain separate prerequisites.
+Until that amendment is approved and its commissioning conditions satisfied,
+0087 continues reporting BATTERY_ELIGIBILITY_UNAVAILABLE and SBU stays blocked.
+
+AUTHORIZATION AND VALIDATION
+
+This approval covers the revised planning and advisory assessment scope only.
+It does not authorize a production SBU command, live trial, hardware access,
+commissioning, deployment, or a change to Task 0076/0078 safety gates.
+The 27.0–27.1 V proposal is only a possible commissioned recovery milestone;
+27.5 V is not a recovery target and voltage alone is not eligibility.
+
+Reviewed current branch feat/0087-seasonal-utility-sbu-cycle and HEAD
+ecec975f4c8d5856c2accbeab0fc93df4947d396; Task 0087 work remains uncommitted.
+No application tests apply to this plan-only review. The earlier reported
+Project Memory failure for Task 0085 remains an environmental limitation.

@@ -1,0 +1,105 @@
+TASK 0087 CODER REPORT
+
+STATUS
+
+Implementation progress is recorded for the approved Task 0087 scope. The full
+seasonal automation is NOT complete or live-ready. No precommit review has been
+requested. The Task 0086 battery-eligibility dependency remains enforced and
+live SBU return is blocked.
+
+REPOSITORY CONTEXT
+
+- Branch: feat/0087-seasonal-utility-sbu-cycle
+- Implementation base: ecec975f4c8d5856c2accbeab0fc93df4947d396
+- The approved Task 0087 plan and its review were not modified.
+- The untracked Task 0086 planning directory was left untouched.
+- No implementation files were staged or committed.
+
+WORK COMPLETED
+
+- Added a separate SeasonalUtilityExecutor. It validates the exact output-
+  priority catalogue, fresh DESS readback, existing Utility authorization,
+  journal availability, idempotency and unresolved intent before requesting
+  Utility. It verifies the reported Utility setting after the write. It does
+  not broaden UtilityHoldCoordinator.
+- Connected the seasonal executor to the existing charger policy through a
+  narrow pre-charge hook. Seasonal starts require the existing policy gates,
+  an exact current Line Mode observation and verified Utility output before
+  the Solar + Mains request. Emergency charging does not call this gate.
+- Changed the 02:00–07:00 window to gate entry only. A latched/reconciled
+  seasonal session can continue after 07:00 until the existing charger policy
+  ends the session.
+- Persisted the session phases through the existing PostgresJournal and the
+  approved additive migration: pending Utility, verified Utility, pending
+  charger request, observed charging and terminal completion. Startup reads
+  the stored phase without replaying a write. Unknown/pending outcomes remain
+  fail-closed; repeated same-session Utility requests are deduplicated.
+- Added readback-based charger phase observation through the existing DESS
+  response callback. The runtime reports Utility authorization, seasonal
+  progress and the SBU blocker in the existing winter diagnostics payload.
+- Kept SbuReturnExecutor separately typed and independently testable. The
+  runtime authorization is hard-disabled, and RuntimeUtilityHold reports
+  BATTERY_ELIGIBILITY_UNAVAILABLE without invoking it. The generic transport
+  write method permits Utility only; SBU requires the dedicated executor
+  method.
+- Added fake-only tests for Utility-before-charger ordering, 07:00 continuation
+  and entry closure, emergency bypass, session persistence/restart, uncertain
+  restart blocking, SBU default-disabled behavior, synthetic executor contract,
+  and runtime blocker reporting. Synthetic SBU evidence demonstrates only the
+  executor software contract, not production battery eligibility.
+
+VALIDATION
+
+Focused command:
+
+  PYTHONPATH=tests:.venv/lib/python3.13/site-packages python3.13 -m unittest \
+    tests.test_seasonal_utility_sbu_cycle tests.test_easun_utility_hold \
+    tests.test_runtime_utility_hold tests.test_coordinated_charger_output_priority \
+    tests.test_winter_runtime_diagnostics tests.test_winter_energy_intelligence \
+    tests.test_easun_output_actuator
+
+Result: PASS, 108 tests.
+
+Additional checks:
+
+- Python compileall on changed Python files: PASS.
+- git diff --check: PASS.
+- scripts/check-repo-safety.sh: PASS, zero warnings/errors.
+- No DESS/Tuya endpoint, database, hardware or production system was accessed.
+- Migration 003 was not applied. No production setting/configuration changed.
+
+REMAINING TASK 0086 DEPENDENCY
+
+There is no approved Task 0086 runtime eligibility implementation or trusted
+BMS/shunt integration available in this branch. Consequently the runtime
+cannot produce BATTERY_USE_ELIGIBLE, and the SBU return remains blocked with
+BATTERY_ELIGIBILITY_UNAVAILABLE. Voltage, EASUN telemetry, synthetic fixtures
+and caller-supplied booleans are not accepted as production eligibility.
+
+To connect a future separately approved Task 0086 implementation, its runtime
+adapter must provide a typed, immutable result bound to the current inverter
+and battery identity and to the exact current interlock snapshot. That result
+must carry: independently sourced BMS/shunt usable reserve in supported units;
+source/device identity; authenticated measurement provenance; an independently
+established device measurement time plus response receipt time; validated
+reserve limits and measurement range; freshness and continuity results;
+contradiction/quality reasons; battery readiness and recovery target status;
+and the approved Task 0076 interlock decision/revision binding. The adapter
+must return an actual approved BATTERY_USE_ELIGIBLE result with those fields
+validated. It must not synthesize eligibility from a boolean, voltage,
+caller-controlled source label, test fixture or override. Only then may a
+separately reviewed integration map that result into the SBU executor's
+readiness contract and revalidate it immediately before a command.
+
+LIMITATIONS AND LIVE STATUS
+
+- This change is not approval to enable seasonal control, apply migration 003,
+  commission the output-priority writer, deploy or operate hardware.
+- SBU runtime writes remain unavailable by construction while Task 0086 is
+  missing; no positive battery-use result was sought.
+- Full live-ready seasonal completion remains unclaimed. The integration tests
+  use fakes, and production database migration, hardware readback behavior,
+  commissioning evidence and Task 0086 eligibility are outstanding.
+- No independent PRECOMMIT_REVIEW was requested because the approved plan's
+  trusted-reserve dependency remains unresolved and live-ready completion has
+  not been established.

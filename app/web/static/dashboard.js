@@ -121,6 +121,12 @@
         dom.winterChargePolicy = document.getElementById("winter-charge-policy");
         dom.winterCoordinationHistory = document.getElementById("winter-coordination-history");
         dom.winterCoordinationLockout = document.getElementById("winter-coordination-lockout");
+        dom.winterLoopPhase = document.getElementById("winter-loop-phase");
+        dom.winterLoopDesired = document.getElementById("winter-loop-desired");
+        dom.winterLoopReadback = document.getElementById("winter-loop-readback");
+        dom.winterLoopReason = document.getElementById("winter-loop-reason");
+        dom.winterLoopLockout = document.getElementById("winter-loop-lockout");
+        dom.winterLoopCommand = document.getElementById("winter-loop-command");
         dom.winterReceipt = document.getElementById("winter-receipt");
         dom.winterMeasurement = document.getElementById("winter-measurement");
         dom.winterPersistence = document.getElementById("winter-persistence");
@@ -1006,7 +1012,9 @@
         var suffix = current ? "" : " \u00b7 not current";
         if (!c) {
             [dom.winterCoordination, dom.winterCoordinationProfile, dom.winterOutputPriority, dom.winterChargerState,
-             dom.winterChargePolicy, dom.winterCoordinationHistory, dom.winterCoordinationLockout].forEach(function (el) {
+             dom.winterChargePolicy, dom.winterCoordinationHistory, dom.winterCoordinationLockout,
+             dom.winterLoopPhase, dom.winterLoopDesired, dom.winterLoopReadback, dom.winterLoopReason,
+             dom.winterLoopLockout, dom.winterLoopCommand].forEach(function (el) {
                 setWinterText(el, "unavailable");
             });
             setWinterList(dom.winterCoordinationReasons, []);
@@ -1028,6 +1036,31 @@
         setWinterText(dom.winterCoordinationLockout,
             (c.lockout_expires_at ? formatLondonTimestamp(c.lockout_expires_at) : "none") + suffix);
         setWinterList(dom.winterCoordinationReasons, c.reasons);
+        renderCoordinationLoop(c, suffix);
+    }
+
+    function renderCoordinationLoop(c, suffix) {
+        if (!c.loop_phase) {
+            [dom.winterLoopPhase, dom.winterLoopDesired, dom.winterLoopReadback, dom.winterLoopReason,
+             dom.winterLoopLockout, dom.winterLoopCommand].forEach(function (el) { setWinterText(el, "not attached"); });
+            return;
+        }
+        setWinterText(dom.winterLoopPhase, safeText(c.loop_phase) + " · SBU trial " + safeText(c.loop_sbu_trial_authorization)
+            + " · protective " + safeText(c.loop_protective_authorization) + " · limits " + safeText(c.loop_limits_source) + suffix);
+        setWinterText(dom.winterLoopDesired, safeText(c.loop_desired_output_priority) + " / "
+            + safeText(c.loop_desired_charger_mode) + suffix);
+        // Readbacks are shown exactly as read; a setting is not physical mode.
+        setWinterText(dom.winterLoopReadback, safeText(c.loop_output_readback) + " / "
+            + safeText(c.loop_charger_readback) + " (setting readback; physical mode not proven)" + suffix);
+        setWinterText(dom.winterLoopReason, safeText(c.loop_transition_reason) + " · "
+            + (Array.isArray(c.loop_reasons) ? c.loop_reasons.join(", ") : "—") + suffix);
+        setWinterText(dom.winterLoopLockout, (c.loop_lockout_active ? "ACTIVE until " : "inactive")
+            + (c.loop_lockout_until ? (c.loop_lockout_active ? "" : " · last ") + formatLondonTimestamp(c.loop_lockout_until) : "")
+            + " · failures " + safeText(c.loop_failure_count) + suffix);
+        setWinterText(dom.winterLoopCommand, c.loop_command_status
+            ? safeText(c.loop_command_status) + " · " + safeText(c.loop_command_reason) + " · readback "
+              + safeText(c.loop_command_reported_priority) + suffix
+            : "none this cycle" + suffix);
     }
 
     function renderWinterDiagnostics(snapshot) {
@@ -1041,6 +1074,8 @@
             [dom.winterSolar, dom.winterCharging, dom.winterReserve, dom.winterInterlock, dom.winterCoordination,
              dom.winterCoordinationProfile, dom.winterOutputPriority, dom.winterChargerState, dom.winterChargePolicy,
              dom.winterCoordinationHistory, dom.winterCoordinationLockout,
+             dom.winterLoopPhase, dom.winterLoopDesired, dom.winterLoopReadback, dom.winterLoopReason,
+             dom.winterLoopLockout, dom.winterLoopCommand,
              dom.winterReceipt,
              dom.winterMeasurement, dom.winterPersistence, dom.winterLastEval, dom.winterFailure,
              dom.winterTelemetry].forEach(function (el) { setWinterText(el, "unavailable"); });

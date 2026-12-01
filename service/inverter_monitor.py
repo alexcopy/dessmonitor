@@ -11,7 +11,7 @@ from shared_state.shared_state import shared_state
 class InverterMonitor:
     def __init__(self, dess_api: DessAPI, poll_sec: int = 60, solar_controller=None,
                  charge_controller=None, shadow_monitor=None, observation_observer=None,
-                 post_charge_observer=None):
+                 post_charge_observer=None, pre_control_observer=None):
         self.api      = dess_api
         self.interval = poll_sec
         self.logger   = InverterLogger()                  # файл + Loki
@@ -23,79 +23,91 @@ class InverterMonitor:
         self.shadow_monitor = shadow_monitor
         self.observation_observer = observation_observer
         self.post_charge_observer = post_charge_observer
+        # Current-cycle settings readback, persisted before any control decision.
+        self.pre_control_observer = pre_control_observer
         self._shadow_last_error_log = None
         self._observer_last_error_log = None
+        self.clock = lambda: datetime.now(timezone.utc)
         self._post_charge_last_error_log = None
 
     async def run(self) -> None:
         while not self._stop.is_set():
-            try:
-                dd = await asyncio.to_thread(self.api.fetch_device_data)
-                received_at = datetime.now(timezone.utc)
-                self.last_data = dd
-                self.logger.log(dd)                       # Inverter log
-                self._process_business_metrics(dd)
-                if self.observation_observer is not None:
-                    try:
-                        self.observation_observer(
-                            dd,
-                            received_at=received_at,
-                            sun_times=shared_state.get("output_shadow_sun_times"),
-                        )
-                    except Exception:
-                        now = time.monotonic()
-                        if self._observer_last_error_log is None or now - self._observer_last_error_log >= 300:
-                            self.imp.exception("[TELEMETRY] observation hand-off failed; monitoring continues")
-                            self._observer_last_error_log = now
-                if self.solar_controller is not None:
-                    try:
-                        await self.solar_controller.tick()
-                    except Exception as exc:
-                        self.imp.warning(
-                            "[INV_MON] solar tick failed: %s",
-                            exc,
-                            extra={"type": "inverter", "evt": "solar_tick_fail"},
-                        )
-                if self.charge_controller is not None:
-                    try:
-                        await self.charge_controller.tick(
-                            battery_voltage=self.last_data.battery_voltage if self.last_data else None
-                        )
-                    except Exception as exc:
-                        self.imp.warning("[INV_MON] charge tick failed: %s", exc,
-                            extra={"type": "inverter", "evt": "charge_tick_fail"})
-                if self.post_charge_observer is not None:
-                    try:
-                        post_charge_result = self.post_charge_observer(
-                            dd,
-                            received_at=received_at,
-                            evaluated_at=datetime.now(timezone.utc),
-                        )
-                        if inspect.isawaitable(post_charge_result):
-                            await asyncio.wait_for(post_charge_result, timeout=max(1.0, self.interval / 2))
-                    except Exception:
-                        now = time.monotonic()
-                        if (self._post_charge_last_error_log is None
-                                or now - self._post_charge_last_error_log >= 300):
-                            self.imp.exception("[WINTER_COORD] post-charge hand-off failed; monitoring continues")
-                            self._post_charge_last_error_log = now
-                if self.shadow_monitor is not None:
-                    try:
-                        await asyncio.to_thread(
-                            self.shadow_monitor.observe, dd, received_at=received_at,
-                            evaluated_at=datetime.now(timezone.utc),
-                            sun_times=shared_state.get("output_shadow_sun_times"),
-                        )
-                    except Exception:
-                        now = time.monotonic()
-                        if self._shadow_last_error_log is None or now - self._shadow_last_error_log >= 300:
-                            self.imp.exception("[OUTPUT_SHADOW] evaluation failed; monitoring continues")
-                            self._shadow_last_error_log = now
-            except Exception as exc:
-                # отправим в Loki причину ошибки
-                self.imp.warning("[INV_MON] fetch failed: %s", exc,
-                                 extra={"type": "inverter", "evt": "fetch_fail"})
+            await self.run_once()
             await smart_sleep(self._stop, self.interval)
+
+    async def run_once(self) -> None:
+        """One observation cycle in production order (extracted for fake-transport tests)."""
+        try:
+            dd = await asyncio.to_thread(self.api.fetch_device_data)
+            received_at = self.clock()
+            self.last_data = dd
+            self.logger.log(dd)                       # Inverter log
+            self._process_business_metrics(dd)
+            if self.observation_observer is not None:
+                try:
+                    self.observation_observer(
+                        dd,
+                        received_at=received_at,
+                        sun_times=shared_state.get("output_shadow_sun_times"),
+                    )
+                except Exception:
+                    now = time.monotonic()
+                    if self._observer_last_error_log is None or now - self._observer_last_error_log >= 300:
+                        self.imp.exception("[TELEMETRY] observation hand-off failed; monitoring continues")
+                        self._observer_last_error_log = now
+            if self.solar_controller is not None:
+                try:
+                    await self.solar_controller.tick()
+                except Exception as exc:
+                    self.imp.warning(
+                        "[INV_MON] solar tick failed: %s",
+                        exc,
+                        extra={"type": "inverter", "evt": "solar_tick_fail"},
+                    )
+            if self.pre_control_observer is not None:
+                try:
+                    await self.pre_control_observer(dd, received_at=received_at)
+                except Exception:
+                    self.imp.exception("[STATE_OBS] pre-control readback failed; decisions see unknown state")
+            if self.charge_controller is not None:
+                try:
+                    await self.charge_controller.tick(
+                        battery_voltage=self.last_data.battery_voltage if self.last_data else None
+                    )
+                except Exception as exc:
+                    self.imp.warning("[INV_MON] charge tick failed: %s", exc,
+                        extra={"type": "inverter", "evt": "charge_tick_fail"})
+            if self.post_charge_observer is not None:
+                try:
+                    post_charge_result = self.post_charge_observer(
+                        dd,
+                        received_at=received_at,
+                        evaluated_at=self.clock(),
+                    )
+                    if inspect.isawaitable(post_charge_result):
+                        await asyncio.wait_for(post_charge_result, timeout=max(1.0, self.interval / 2))
+                except Exception:
+                    now = time.monotonic()
+                    if (self._post_charge_last_error_log is None
+                            or now - self._post_charge_last_error_log >= 300):
+                        self.imp.exception("[WINTER_COORD] post-charge hand-off failed; monitoring continues")
+                        self._post_charge_last_error_log = now
+            if self.shadow_monitor is not None:
+                try:
+                    await asyncio.to_thread(
+                        self.shadow_monitor.observe, dd, received_at=received_at,
+                        evaluated_at=self.clock(),
+                        sun_times=shared_state.get("output_shadow_sun_times"),
+                    )
+                except Exception:
+                    now = time.monotonic()
+                    if self._shadow_last_error_log is None or now - self._shadow_last_error_log >= 300:
+                        self.imp.exception("[OUTPUT_SHADOW] evaluation failed; monitoring continues")
+                        self._shadow_last_error_log = now
+        except Exception as exc:
+            # отправим в Loki причину ошибки
+            self.imp.warning("[INV_MON] fetch failed: %s", exc,
+                             extra={"type": "inverter", "evt": "fetch_fail"})
 
     def stop(self):
         self._stop.set()

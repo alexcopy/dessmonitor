@@ -1,0 +1,461 @@
+TASK 0087 — SEASONAL UTILITY / SBU RECOVERY CYCLE
+
+STATUS AND BOUNDARY
+
+Planning artifact only. Branch: feat/0087-seasonal-utility-sbu-cycle.
+No code, production setting, DESS/Tuya write, hardware command, deployment,
+commit, push or live commissioning is authorized by this planning step.
+Implementation may start only after an independent plan-review writes an
+approved reviews/PLAN_REVIEW.txt. Active SBU control additionally requires
+the hardware and operator gates below; plan approval alone does not enable it.
+
+IDENTIFIER AND PRIOR-WORK CHECK
+
+At planning start, HEAD and remote master were both
+ecec975f4c8d5856c2accbeab0fc93df4947d396. No local 0087 directory or
+branch existed. Read-only git ls-remote found no remote branch matching *0087*.
+The requested branch was then created locally from that HEAD; it was not
+pushed. The existing untracked Task 0086 PLAN.txt was read and is reserved
+unchanged at .project-memory/pr/0086-inverter-stability-energy-eligibility/.
+Its SHA-256 before creating this plan was
+b9af0a9b58161fbf407b926cb8cbd26b70e6d2798222fccc9113cdc79a62e511.
+
+REVISION HISTORY
+
+This revision addresses the five findings in the existing independent
+PLAN_REVIEW.txt. The review artifact remains reviewer-owned and unchanged.
+Task 0086 remains reserved and unchanged. This is a plan correction only; it
+does not grant implementation or hardware authorization.
+
+Finding 1 is resolved by the Utility-readback-before-discretionary-charge
+sequence and emergency exception. Finding 2 is resolved by the persistent
+session latch beyond the entry window. Finding 3 is resolved by the distinct
+SbuReturnExecutor and SbuReturnAuthorization. Finding 4 is resolved by the
+durable lifecycle table and restart reconciliation contract. Finding 5 is
+resolved by the explicit synthetic fixture provenance and Nov 20–23 scenario
+requirements.
+
+GOAL
+
+Plan one complete, safety-gated seasonal cycle:
+
+  verified same-day daylight < 12 hours
+  AND independently evidenced battery recovery need
+  -> grid availability and applicable output-write authorization verified
+  -> request Output Priority = Utility and verify its DESS readback
+  -> existing charge authority requests Solar + Mains and verifies readback
+  -> maintain the recovery session and Utility output hold
+  -> independently verified battery and load readiness
+  -> verified Solar-only charger state and controlled SBU return
+  -> observed battery trial and stable operation, with durable anti-flapping.
+
+The 12-hour rule selects a seasonal opportunity; it is never sufficient by
+itself to charge from mains or move output to SBU. Emergency battery protection
+retains precedence in every season and outside the seasonal time window.
+The existing 02:00–07:00 seasonal window is a session-entry window only; it
+must not terminate an already authorized recovery session.
+
+VERIFIED CURRENT ARCHITECTURE
+
+- app/service/battery_charge_controller.py is the only charger-source writer.
+  It uses integer sunrise/sunset hours and a voltage/time-based seasonal_topup
+  policy, and can request Solar + Mains or Solar only. This is not proof of
+  usable reserve. Its emergency path must remain operational.
+- run.py invokes BatteryChargeController through the existing inverter monitor,
+  then runs the post-charge coordination callback on the same DESS response.
+  No second polling loop is needed. This post-charge callback is too late to
+  order a normal seasonal start before a charger-source write. Add one narrow
+  pre-charge authorization hook to the existing BatteryChargeController call:
+  for discretionary seasonal Solar + Mains only, it must obtain a verified
+  Utility result from the shared output coordinator before the controller
+  issues the charger command. Emergency charging bypasses this gate and remains
+  immediate. The existing post-charge callback then verifies charger
+  readback and maintains/reconciles the session; it is not a second writer.
+- app/control/runtime_utility_hold.py and
+  app/control/coordinated_charger_output_priority.py can hold Utility after a
+  verified Solar + Mains readback. They expressly block automatic SBU return.
+  They do not currently provide pre-charge Utility establishment. Add a
+  narrowly typed seasonal-recovery Utility operation to the shared output
+  arbiter for the ordered start below; do not weaken the existing generic
+  post-charge hold authorization.
+- app/control/easun_live_output_transport.py permits only the advertised
+  Utility key for los_output_source_priority. Its charger read is from the
+  distinct bat_charger_source_priority field. Output keys Utility=0, Solar=1,
+  SBU=2 must not be used as charger-source keys.
+- app/control/easun_utility_hold.py and app/control/easun_output_actuator.py
+  provide the existing output intent journal, lock, race read, idempotency and
+  post-write readback model. Reported setting is not physical-mode proof.
+- app/control/winter_energy_intelligence.py requires independently sourced
+  usable reserve evidence. The current runtime cannot supply a trusted BMS or
+  shunt reserve; a positive battery-return authority is therefore unavailable.
+- app/weather/openweather_service.py already publishes UTC sun-time instants
+  separately from rounded hour fields. Provenance, age, installation timezone
+  and same-day consistency must be checked before using them for a control
+  decision. Day length is not a forecast of PV energy.
+- Task 0086 is an unreviewed, untracked shadow/replay plan for sag, load,
+  forecast and anti-flapping eligibility. It explicitly excludes active SBU
+  restoration and reserves that execution for a separate approved task.
+
+DEPENDENCIES AND OWNERSHIP WITH TASK 0086
+
+Task 0086 owns the general deterministic battery-stability model, comparable
+loaded Invert episodes, forecast/energy evidence, shadow replay and advisory
+anti-flapping results. Task 0087 owns the seasonal trigger, recovery session,
+charger/output coordination, audited SBU-return execution, supervised trial
+and durable runtime state. Both touch eligibility, lockout and coordination;
+0087 must consume an approved 0086 result where available, never treat the
+untracked 0086 plan as implemented or approved, and never edit its directory.
+
+Before any overlapping code change, the coder must compare the approved 0086
+diff and review with this plan. Reuse its pure eligibility output if delivered.
+Do not copy, rename or implement the 0086 plan under 0087. If its required
+stability evidence is not delivered, keep SBU return blocked and seek an
+explicit 0087 plan amendment with independent review for any substitute.
+Any new file or expanded runtime boundary needs that same review before
+coding. The 0086 plan remains a separate artifact and task.
+
+REQUIRED EVIDENCE AND UNKNOWN HARDWARE FACTS
+
+Read-only/operator commissioning must establish exact device identity, model,
+firmware, installation voltage class, battery chemistry/capacity, manufacturer
+limits, emergency return thresholds, backup behavior, advertised DESS field
+IDs and exact key/label pairs, and whether SBU and Utility commands actually
+change the intended output behavior on this installation. Verify manual and
+external writers. Never infer these from generic API examples or telemetry.
+
+A trusted BMS/shunt source with stable battery identity, units, timestamp,
+freshness, calibration, usable energy, current and safety-limit provenance is
+required for automatic SBU. If it is unavailable, the system may report
+recovery/hold status but must remain in Utility or advisory mode. A voltage
+rebound, reported SOC, forecast, charger change or DESS receipt repeated with
+the same fingerprint cannot substitute for independent reserve evidence.
+Only operator-approved limits may define readiness; 27.0/27.5 V and 28.0 V
+remain research examples, not executable targets.
+
+SEASONAL POLICY AND STATE TRANSITIONS
+
+Entry and ordering: a new discretionary recovery session may start only when
+all of these are true: trusted same-day daylight is strictly below 12 hours;
+the existing seasonal start window (default 02:00–07:00, installation-local)
+is open; approved independent reserve and expected-demand evidence shows a
+recovery deficit; grid, battery limits, telemetry freshness and operator
+authorization are valid; and there is no manual override or lockout. Daylight,
+voltage, a forecast, or a charger request alone is insufficient. For this
+normal path, request Output Priority = Utility, independently read it back,
+then allow BatteryChargeController to request Solar + Mains and verify the
+charger-source readback. Hold Utility while the session continues. The normal
+path never starts discretionary grid charging while the output setting is
+known to remain SBU. This is a sequence of separately verified writes, not an
+atomic hardware transaction.
+
+Emergency exception: BatteryChargeController's existing emergency battery
+protection remains immediate and is never delayed by daylight, session-window,
+Utility-write authorization, Utility-write failure or dwell. If emergency
+charging starts while output is SBU or uncertain, report
+GRID_CHARGING_OUTPUT_CONFLICT immediately; request Utility through the
+existing independently authorized safe output path as soon as possible. If
+that request is refused, times out or cannot be authorized, keep emergency
+charging available, retain the conflict/degraded state, block all voluntary
+progression and alert the operator. Do not claim Utility is active or that
+charger/output settings changed atomically.
+
+Recovery-session continuation: the 02:00–07:00 interval gates only creation of
+a new seasonal session. Once Utility and Solar + Mains have both been
+verified, keep the session latched after 07:00 until verified recovery
+completion, hardware protection, manual override, loss of required
+authorization, stale/unsafe required evidence, or an explicitly
+operator-approved operational limit. The approved 27.0–27.1 V target may be
+used only as one measured completion criterion after battery/BMS and charger
+limits are independently verified and approved. It is not an output-switch
+command, a reserve substitute, nor permission to change bulk/float voltage,
+charge current or chemistry. If continuation evidence becomes stale, stop
+discretionary progression, keep the last safely verified Utility hold where
+possible, and require fresh reconciliation; do not silently release the
+session merely because its entry window closed.
+
+Lifecycle contract (durable states are per device and session):
+
+State | Entry and observable result | Exit | Restart / uncertain result
+IDLE_OBSERVE | No session; report daylight/evidence quality and reason. | All
+entry predicates pass in the start window -> SHORT_DAY_DETECTED; otherwise
+remain idle. | Start from persisted state, never infer a session from voltage.
+SHORT_DAY_DETECTED | Record verified short-day evidence and source ages. | A
+current independent reserve deficit and all gates pass -> RECOVERY_REQUIRED;
+otherwise IDLE/HOLD with reason. | Recompute from fresh inputs.
+RECOVERY_REQUIRED | Persist session ID and start before commands. | Utility
+authorization valid -> UTILITY_PENDING; otherwise no discretionary command.
+| Resume only the same eligible session after read-only reconciliation.
+UTILITY_PENDING | One audited Utility intent; exact read-before-write. | Exact
+Utility readback -> CHARGER_PENDING; refusal/mismatch -> FAULT_HOLD; timeout
+or lost acknowledgement -> UNKNOWN_PENDING. | Read back settings and journal;
+never retry an uncertain intent.
+CHARGER_PENDING | BatteryChargeController is sole charger writer; one
+authorized seasonal request after Utility is verified. | Exact Solar + Mains
+readback -> UTILITY_RECOVERY; failure -> FAULT_HOLD/UNKNOWN_PENDING. | Reconcile
+charger and output; no blind retry after uncertain outcome.
+UTILITY_RECOVERY | Continue the latched session and Utility hold, including
+after 07:00; emit RECOVERY_SETTLING diagnostics. | Approved independent
+readiness evidence -> BATTERY_READY; stop/abort conditions -> HOLD/FAULT. |
+Restore session; fresh readbacks and evidence required before continuing.
+BATTERY_READY | Readiness established from independent reserve, load, PV,
+sag, freshness and approved safety limits; persist evidence references. | All
+return preconditions -> CONTROLLED_SBU_RETURN; any invalidation -> UTILITY_RECOVERY.
+| Revalidate from new evidence; persisted READY alone never authorizes a write.
+CONTROLLED_SBU_RETURN | Separate SBU executor, one audited intent after
+immediate rechecks. | Exact SBU setting readback -> BATTERY_TRIAL; mismatch or
+unknown -> UNKNOWN_PENDING. | Read-only reconcile; uncertain write is never
+repeated automatically.
+BATTERY_TRIAL | Observe physical Line/Invert modes separately from configured
+priority during approved settling/trial windows. | Stable trial ->
+SBU_STABLE_OPERATION; sag/failure/churn -> FAILED_TRIAL_LOCKOUT. | Restore
+trial/lockout counters and require fresh evidence; no forced test transition.
+FAILED_TRIAL_LOCKOUT | Persist failure, command budget, lockout and expiry;
+report reasons. | Expiry plus fresh re-evaluation and approved gates. | Lockout
+survives restart; no SBU attempt until it expires and gates pass.
+FAULT_HOLD / UNKNOWN_PENDING / MANUAL_HOLD | Report exact fault, external
+ownership or unresolved command; block voluntary writes. | Only after manual
+authorization and independent read-only reconciliation. | Remain held if
+state, settings, authorization or command outcome is uncertain.
+
+At every transition, missing/stale/ambiguous evidence, failed journal write,
+readback mismatch, command timeout, lost acknowledgement or authorization
+loss blocks the next discretionary command. A possibly executed command is
+never automatically retried or countermanded. Emergency charging remains the
+explicit exception above. Configured output priority is not evidence of
+physical Line/Invert mode.
+
+Transition failure outcomes are mandatory: failed daylight/reserve/grid/auth
+checks create no session and no discretionary command; inability to persist a
+session or intent creates no command; Utility refusal/mismatch prevents normal
+charger start; uncertain Utility outcome blocks normal charger start until
+read-only reconciliation. Charger refusal/mismatch leaves the verified Utility
+hold in place and marks recovery degraded; uncertain charger outcome is
+UNKNOWN and is not resent. Stale evidence during recovery prevents readiness
+and SBU return while preserving/reconciling the existing session. Failed
+readiness keeps Utility. Failed SBU preconditions issue no SBU write. An SBU
+refusal/mismatch/uncertain result freezes discretionary output writes and
+requires operator reconciliation; no automatic Utility rollback is attempted
+from an uncertain outcome. Failed trial enters persisted lockout. Manual
+change enters MANUAL_HOLD. Loss of DB/journal availability prevents new
+discretionary writes; emergency charging remains governed by its existing
+independent path.
+
+REFERENCE DATA AND TEST PROVENANCE
+
+The repository contains no verified inverter export or dated raw telemetry
+fixture for November 20–23, 2026. No verified operator summaries for November
+20–22 are identified in the current task materials. Before implementation,
+the coder must check only the operator-approved read-only export location. If
+no sanitized export is supplied, do not invent date-specific observations or
+call any trace a replay of those dates. Use generic synthetic winter cases
+(short daylight, weak solar, incomplete recovery, failed trial and lockout)
+with fixture metadata stating "synthetic; illustrative regression case; not
+historical telemetry" and no November date label. These cases test the
+specified behavior, not what happened on particular dates.
+
+The November 23 manual-recovery pattern is available only as an operator-
+described scenario, not as raw verified telemetry. Represent it as one
+traceable synthetic manual/external-origin test with metadata stating that
+provenance. It must be classified as external ownership, not an application
+command; voltage rise alone does not prove charging, reserve or readiness; any
+positive eligibility assertion must come only from a test-only injected
+approved-evidence contract. Do not claim this trace reproduces the physical
+event or proves physical improvement. If verified exports or summaries later
+become available, preserve their provenance and add date-specific replay only
+within the approved file map and review.
+
+HYSTERESIS AND ARBITRATION
+
+Use the existing interlock/adaptive policy thresholds only after their safety
+limits are approved. Keep separate entry and exit margins, mains/battery
+minimum dwell, distinct-observation confirmation, failed-trial escalation and
+rolling voluntary command limits. Do not treat DESS working mode, configured
+output priority, charger source or Tuya relay state as interchangeable.
+One output arbiter and one shared durable output journal/lock must serialize
+both Utility and SBU intents across process instances. The charger controller
+retains its own existing emergency authority; any cross-controller mismatch is
+a blocked/degraded state, not an invented atomic hardware transaction.
+
+The minimum durable lifecycle state belongs in the existing PostgreSQL
+PostgresJournal subsystem, using its established connection, transaction,
+advisory lock and audit facilities; do not create another store, worker or
+service. Add one versioned per-device recovery-session record (and only the
+smallest additive migration needed) containing: state/schema version, session
+ID, phase, start time, last verified charger and output settings with observed
+times, pending/uncertain command ID, last successful transition, failure and
+command-budget counters, and lockout expiry. Persist each transition under the
+same cross-process serialization used by output intents. Session changes must
+not alter existing command-journal retention or learning state. On restart,
+load the compatible record, read current settings, reconcile against the
+append-only command audit, and continue only the same still-eligible session.
+Unknown/incompatible state, missing migration, disagreement, or a pending
+uncertain command enters FAULT_HOLD/UNKNOWN_PENDING and permits no output
+write. Do not infer success from a process restart or replay command.
+
+SBU EXECUTION AUTHORITY
+
+Keep the current one-way UtilityHoldCoordinator and its generic authorization
+semantics protective. For pre-charge ordering, add a narrowly typed
+SeasonalRecoveryUtilityAuthorization and a Utility-only establish operation
+on the shared output arbiter. It is available only for a persisted, eligible
+recovery session; it cannot issue charger commands or SBU, and it uses the
+same exact read-before-write, lock, journal, idempotency and post-write
+readback path. Do not make generic Utility-hold authorization accept
+pre-charge states.
+
+Add a separate disabled-by-default, typed SbuReturnExecutor with a distinct
+SbuReturnAuthorization; do not expose an SBU method through the generic
+Utility-hold API. It may use only the
+verified output-source field and exact SBU catalogue key for this device; it
+must reject arbitrary fields/values and must never reuse charger-source IDs.
+Use the existing audited output transport, shared arbiter/journal/advisory
+lock and idempotency model so Utility and SBU writers cannot race. Before the
+single write, read and validate current output and charger settings, approved
+0086 eligibility, independent battery reserve/readiness evidence, all safety
+limits, no lockout/manual/emergency condition, verified equipment support and
+backup behavior, and explicit per-session commissioning authorization. Repeat
+these checks immediately before write. Then independently read back exact SBU
+setting and report configured setting separately from physical mode. A
+timeout, disconnect, authentication error, mismatch or ambiguous outcome is
+UNKNOWN: no retry, rollback or opposite command; freeze both discretionary
+output paths pending read-only reconciliation. Include command budget, manual
+disable, operator audit, and restart/replay handling. No live enable is
+authorized by this plan.
+
+IMPLEMENTATION STAGES AFTER APPROVED PLAN REVIEW
+
+Stage A — deterministic shadow cycle and replay: add exact daylight quality,
+recovery-need and readiness reasons, session states, evidence ages, transition
+origin and durable lockout design. Reuse Task 0086 eligibility if approved;
+otherwise keep return blocked pending the explicit amendment described above.
+Use a verified, provenance-preserving historical export only if an
+operator-approved read-only export is supplied. Otherwise use deterministic
+generic synthetic winter and summer scenarios, labelled synthetic in fixture
+metadata, with virtual commands separated from observed physical modes. Do
+not describe synthetic traces as historical replay or evidence of physical
+performance.
+GO: complete state/reason coverage and no hardware writes. NO-GO: unknown
+reserve, stale sun times or a voltage rebound produces readiness.
+
+Stage B — disabled-by-default executable path: keep the charger writer in
+BatteryChargeController and the output writes behind a separate, explicit SBU
+authorization, distinct from existing Utility-hold flags. Extend the exact
+field/key transport and shared audited output executor only after the
+catalogue/model/backup/journal tests pass. Add the minimal versioned recovery
+session record to PostgresJournal through an additive migration; do not create
+a parallel persistence subsystem or change existing journal retention.
+Restart, timeout, cancellation, race, duplicate response and cross-process
+intent handling must fail closed.
+GO: fake-only end-to-end cycle and safety regressions pass, active path still
+disabled. NO-GO: SBU command can be reached from a shadow suggestion, from
+Solar + Mains, or without independent reserve and authorization.
+
+Stage C — separately approved commissioning: an operator verifies live
+read-only capabilities, BMS/shunt integration, limits, fail-safe behavior and
+rollback. A supervised, bounded trial and explicit operator enablement are
+required before any live SBU write. This stage is not authorized now; if a
+prerequisite is missing, retain Utility/advisory behavior and give a concrete
+reason. Hardware behavior must be observed; a successful ctrlDevice response
+alone is insufficient.
+
+ANTICIPATED CODE FILES FOR THE LATER CODER STAGE
+
+- app/service/battery_charge_controller.py — accept validated seasonal need,
+  preserve emergency ordering and sole charger-source ownership; call the
+  narrow pre-charge output-authorization hook before discretionary seasonal
+  Solar + Mains only, with emergency bypass.
+- app/control/coordinated_charger_output_priority.py — pure cycle states,
+  seasonal Utility pre-charge authorization, SBU eligibility arbitration and
+  reason codes.
+- app/control/winter_runtime_diagnostics.py and
+  app/control/winter_energy_intelligence.py — trusted reserve/forecast inputs,
+  fail-closed readiness and separate reported-versus-physical status.
+- app/control/adaptive_output_policy.py and app/control/sag_learning.py — only
+  for an independently approved 0087 amendment if 0086 has not delivered the
+  required loaded-trial/lockout evidence; never change these from this plan
+  alone.
+- app/control/runtime_utility_hold.py and run.py — reuse the existing
+  post-charge callback and supply the pre-charge authorization hook; add a
+  separately gated SBU path without another poller.
+- app/control/easun_live_output_transport.py,
+  app/control/easun_utility_hold.py and app/control/easun_output_actuator.py —
+  exact SBU key validation and shared audited output transaction; add a
+  separate SbuReturnExecutor and SbuReturnAuthorization, without broadening
+  UtilityHoldCoordinator.
+- app/control/easun_output_actuator.py — extend the existing PostgresJournal
+  owner for lifecycle state under the existing DB, lock and audit subsystem;
+  no second persistence system.
+- migrations/003_easun_seasonal_recovery_state.sql — the single additive,
+  versioned per-device recovery-session migration. Rollback must not delete
+  recovery/audit state or silently reactivate writes; document a safe
+  forward-recovery procedure rather than destructive down-migration.
+- app/weather/openweather_service.py — only if current exact sun-time metadata
+  cannot meet the required freshness/provenance check; retain existing rounded
+  fields for current consumers.
+- tests/test_adaptive_battery_grids.py,
+  tests/test_coordinated_charger_output_priority.py,
+  tests/test_runtime_utility_hold.py,
+  tests/test_winter_runtime_diagnostics.py,
+  tests/test_winter_energy_intelligence.py,
+  tests/test_easun_utility_hold.py,
+  tests/test_easun_output_actuator.py and
+  tests/test_seasonal_utility_sbu_cycle.py — fake-only policy, arbitration,
+  evidence, transport/journal, runtime and replay cases. Any test for an
+  approved 0086-dependent policy change needs the same plan amendment. No
+  production configuration, deployment manifest or secret is in this file
+  map. The one additive migration at
+  migrations/003_easun_seasonal_recovery_state.sql is explicitly
+  approved by this revised plan; other schema changes require another
+  independently reviewed plan amendment.
+
+VALIDATION REQUIRED FOR FUTURE IMPLEMENTATION
+
+Use fake transports and deterministic clocks. Cover <12 versus exactly 12
+hours, timezone/DST and missing/stale sun times; entry immediately before,
+at, and after 02:00 and 07:00; an authorized session crossing 07:00, its
+approved completion/abort conditions, and restart before/after the window;
+deficit versus healthy reserve; emergency precedence even when Utility is
+refused/unauthorized; Utility request and exact readback before any
+discretionary Solar + Mains request; charger readback after the request;
+failure, timeout, lost acknowledgement, DB error and restart at every
+write/readback/journal step; no repeated uncertain write; Solar-only and
+Utility readbacks before SBU; exact typed authorization, manual disable,
+cross-process serialization and conflicting intents; BMS absent, stale or
+contradictory; 26 V alone does not return to SBU; an approved-target recovery
+with an injected test-only positive evidence contract makes the software
+return path eligible, while absent BMS evidence blocks it; high voltage
+followed by loaded sag; 2 kW full output with 30 W Tuya loads; manual override;
+repeated DESS frames; restart during lockout; command cap; cloud/short-day
+forecast; grid loss; and observed physical versus merely reported transitions.
+Assert both exact state/reason and command sequence/count. Keep synthetic
+positive-contract tests distinct from tests claiming production reserve
+verification. Add the generic synthetic winter cases described above without
+assigning Nov 20–22 event dates, plus the traceably labelled Nov 23
+manual/external scenario. If source data is supplied, add separately
+identified provenance-preserving historical replay tests.
+
+After review, coder and precommit-review must record actual results for the
+focused tests, python3 -m compileall -q app/control app/service service tests,
+python3 -m unittest discover -s tests -p 'test_*.py',
+scripts/check-project-memory.sh, scripts/check-repo-safety.sh and
+git diff --check. Never claim a live hardware test from a fake or replay.
+
+WORKFLOW AND HANDOFF
+
+plan -> independent plan-review -> coder -> independent precommit-review.
+Plan-review writes reviews/PLAN_REVIEW.txt and must approve this plan before
+coder may touch runtime code. Review must challenge the battery evidence,
+SBU authorization, shared journal, emergency precedence, 0086 overlap and
+the feasibility of each GO/NO-GO gate. Coder is bound to the approved file
+map and writes CODER_REPORT.txt. Precommit-review examines the actual diff,
+validation and safety boundary. PLAN.txt and PLAN_REVIEW.txt become locked
+after the planning commit. No step may infer approval from a missing artifact.
+
+ROLLBACK / NON-GOALS
+
+The later active feature defaults off. On a failed or uncertain outcome, stop
+new optional output commands, retain audit state, inspect read-only values
+and follow the separately approved operator recovery procedure; never auto-
+restore SBU blindly. Do not change manufacturer voltage limits, charge
+current, battery protection, production settings, Tuya relays, deployment,
+database schema or the reserved Task 0086 plan in this planning task.
