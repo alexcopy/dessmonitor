@@ -7,9 +7,12 @@ from types import SimpleNamespace
 
 from app.api import _RejectRedirectHandler
 from app.control.easun_live_output_transport import (
-    CatalogueRead, LiveDessTransport, LiveTransportRefused, SettingRead,
+    CatalogueRead, ChargerSettingRead, LiveDessTransport, LiveTransportRefused, SettingRead,
 )
-from app.control.easun_utility_hold import UtilityHoldAuthorization, UtilityHoldCoordinator
+from app.control.easun_utility_hold import (
+    SbuReturnAuthorization, SbuReturnEvidence, SbuReturnExecutor,
+    SeasonalUtilityExecutor, UtilityHoldAuthorization, UtilityHoldCoordinator,
+)
 from app.control.grid_output_interlock import ChargerObservation, ChargerProvenance
 from app.control.grid_charge_output_coordination import SettingObservation
 
@@ -78,6 +81,7 @@ class FakeVerifiedTransport:
         self.read_at = NOW
         self.write_error = None
         self.read_error = None
+        self.charger_value = "Solar only"
 
     async def read_catalogue(self):
         return CatalogueRead(self.catalogue, self.catalogue_at)
@@ -93,6 +97,13 @@ class FakeVerifiedTransport:
         if self.write_error:
             raise self.write_error
         self.current = "Utility"
+
+    async def read_charger_setting(self):
+        return ChargerSettingRead(self.charger_value, self.read_at)
+
+    async def write_sbu_priority(self):
+        self.writes.append("2")
+        self.current = "SBU"
 
 
 def auth(**overrides):
@@ -138,6 +149,39 @@ class UtilityHoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.status, "VERIFIED")
         self.assertEqual((second.status, second.reason), ("VERIFIED", "DUPLICATE_ALREADY_VERIFIED"))
         self.assertEqual(self.transport.writes, ["0"])
+
+    async def test_seasonal_precharge_establishes_and_reads_back_utility(self):
+        executor = SeasonalUtilityExecutor(self.journal, self.transport, auth(), clock=lambda: NOW)
+        result = await executor.establish_utility(session_id="seasonal-test", seasonal_request=True)
+        self.assertEqual((result.status, result.reported_priority), ("VERIFIED", "Utility"))
+        self.assertEqual(self.transport.writes, ["0"])
+        self.assertEqual([event[2] for event in self.journal.events], ["WRITE_ATTEMPT", "POST_WRITE_READBACK"])
+
+    async def test_seasonal_precharge_fails_closed_without_session_request(self):
+        executor = SeasonalUtilityExecutor(self.journal, self.transport, auth(), clock=lambda: NOW)
+        result = await executor.establish_utility(session_id="", seasonal_request=True)
+        self.assertEqual((result.status, result.reason), ("REFUSED", "SEASONAL_REQUEST_UNVERIFIED"))
+        self.assertEqual(self.transport.writes, [])
+
+    async def test_sbu_contract_with_explicit_synthetic_evidence_is_separately_audited(self):
+        """Software contract only; synthetic evidence is not production eligibility."""
+        self.transport.current = "Utility"
+        self.transport.charger_value = "Solar only"
+        sbu_auth = SbuReturnAuthorization(True, True, True, True, "device-digest")
+        executor = SbuReturnExecutor(self.journal, self.transport, sbu_auth, clock=lambda: NOW)
+        evidence = SbuReturnEvidence("synthetic-test-session", True, True, True)
+        result = await executor.return_to_sbu(evidence, command_budget_available=True)
+        self.assertEqual((result.status, result.reported_priority), ("VERIFIED", "SBU"), result.reason)
+        self.assertEqual(self.transport.writes, ["2"])
+
+    async def test_sbu_executor_defaults_to_disabled(self):
+        executor = SbuReturnExecutor(self.journal, self.transport, SbuReturnAuthorization(), clock=lambda: NOW)
+        result = await executor.return_to_sbu(
+            SbuReturnEvidence("synthetic-test-session", True, True, True),
+            command_budget_available=True,
+        )
+        self.assertEqual((result.status, result.reason), ("REFUSED", "SBU_AUTHORIZATION_DISABLED"))
+        self.assertEqual(self.transport.writes, [])
 
     async def test_utility_is_noop(self):
         self.transport.current = "Utility"

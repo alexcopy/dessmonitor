@@ -97,6 +97,93 @@ class PostgresJournal:
     async def record_observation(self, event_id, command_id, kind, value):
         await self.conn.execute('INSERT INTO easun_output_reconciliation_events (id,command_id,kind,observed_value) VALUES ($1,$2,$3,$4)', event_id, command_id, kind, value)
 
+    async def load_recovery_session(self, device_digest):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        row = await self.conn.fetchrow(
+            "SELECT state_version, session_id, phase, payload FROM easun_seasonal_recovery_state WHERE device_digest=$1",
+            device_digest)
+        return dict(row) if row else None
+
+    async def save_recovery_session(self, device_digest, session_id, phase, payload):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        await self.conn.execute("""INSERT INTO easun_seasonal_recovery_state
+            (device_digest, state_version, session_id, phase, payload, updated_at)
+            VALUES ($1, 1, $2, $3, $4::jsonb, now())
+            ON CONFLICT (device_digest) DO UPDATE SET state_version=EXCLUDED.state_version,
+            session_id=EXCLUDED.session_id, phase=EXCLUDED.phase, payload=EXCLUDED.payload,
+            updated_at=now()""", device_digest, session_id, phase, payload)
+
+    # Task 0088 runtime events (migration 004): append-only, separate from the
+    # command journal. A successful read never proves write capability.
+    RUNTIME_EVENT_KINDS = frozenset({'COORDINATION_OBSERVED', 'LOOP_STATE', 'CHARGER_INTENT', 'CHARGER_OUTCOME',
+                                     'OPERATOR_OVERRIDE', 'GRID_CURRENT_INTENT', 'GRID_CURRENT_OUTCOME',
+                                     'OPERATOR_ALERT', 'TRIAL_RECONCILED'})
+
+    async def runtime_events_status(self):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        present = await self.conn.fetchval("""SELECT to_regclass('public.easun_runtime_events') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='easun_runtime_events_append_only_trigger'
+                        AND NOT tgisinternal)""")
+        return 'VERIFIED' if present else 'ABSENT'
+
+    async def append_runtime_event(self, event_id, device_digest, kind, session_id, payload):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        if kind not in self.RUNTIME_EVENT_KINDS:
+            raise ValueError('unsupported runtime event kind')
+        await self.conn.execute("""INSERT INTO easun_runtime_events
+            (event_id, device_digest, kind, session_id, payload) VALUES ($1,$2,$3,$4,$5::jsonb)
+            ON CONFLICT (event_id) DO NOTHING""", event_id, device_digest, kind, session_id, payload)
+
+    async def confirm_runtime_event(self, event_id, device_digest, kind, payload):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        import json
+        row = await self.conn.fetchrow(
+            "SELECT device_digest, kind, payload::text AS payload FROM easun_runtime_events WHERE event_id=$1", event_id)
+        return bool(row and row['device_digest'] == device_digest and row['kind'] == kind
+                    and json.loads(row['payload']) == json.loads(payload))
+
+    async def load_latest_runtime_event(self, device_digest, kind):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        return await self.conn.fetchval("""SELECT payload::text FROM easun_runtime_events
+            WHERE device_digest=$1 AND kind=$2 ORDER BY seq DESC LIMIT 1""", device_digest, kind)
+
+    # Inverter state observations (migration 005): append-only readback history.
+    STATE_OBSERVATION_COLUMNS = (
+        'observation_id', 'device_digest', 'kind', 'readback_received_at', 'device_measured_at',
+        'timestamp_provenance', 'charger_source', 'charger_readback_quality', 'output_priority',
+        'output_readback_quality', 'operating_mode', 'battery_voltage_v', 'battery_charge_a',
+        'battery_discharge_a', 'pv_power_w', 'load_w', 'change_origin', 'changed_fields', 'command_id')
+
+    async def append_state_observation(self, record):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        values = [record.get(name) for name in self.STATE_OBSERVATION_COLUMNS]
+        placeholders = ','.join('$%d' % (index + 1) for index in range(len(values)))
+        await self.conn.execute(
+            'INSERT INTO inverter_state_observations (%s) VALUES (%s) ON CONFLICT (observation_id) DO NOTHING'
+            % (','.join(self.STATE_OBSERVATION_COLUMNS), placeholders), *values)
+
+    async def load_state_observation(self, observation_id):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        row = await self.conn.fetchrow('SELECT %s FROM inverter_state_observations WHERE observation_id=$1'
+                                       % ','.join(self.STATE_OBSERVATION_COLUMNS), observation_id)
+        return dict(row) if row else None
+
+    async def load_latest_state_observation(self, device_digest):
+        if not self.locked:
+            raise RuntimeError('shared lock unavailable')
+        row = await self.conn.fetchrow(
+            'SELECT %s FROM inverter_state_observations WHERE device_digest=$1 ORDER BY id DESC LIMIT 1'
+            % ','.join(self.STATE_OBSERVATION_COLUMNS), device_digest)
+        return dict(row) if row else None
+
     async def _return_connection(self, conn):
         """Return a checkout, including asyncpg 0.30's remotely closed case.
 

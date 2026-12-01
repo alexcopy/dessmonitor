@@ -56,6 +56,204 @@ class UtilityHoldResult:
     physical_transition_proven: bool = False
 
 
+@dataclass(frozen=True)
+class SbuReturnAuthorization:
+    """Distinct, disabled-by-default permission for a voluntary SBU return."""
+    enabled: bool = False
+    commissioning_verified: bool = False
+    model_verified: bool = False
+    backup_behavior_verified: bool = False
+    device_identity_digest: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return (self.enabled is True and self.commissioning_verified is True
+                and self.model_verified is True and self.backup_behavior_verified is True
+                and isinstance(self.device_identity_digest, str)
+                and bool(self.device_identity_digest))
+
+
+@dataclass(frozen=True)
+class SbuReturnEvidence:
+    session_id: str
+    eligibility_0086_approved: bool
+    independent_reserve_verified: bool
+    battery_ready: bool
+    manual_override: bool = False
+    emergency_active: bool = False
+    lockout_active: bool = False
+
+
+class SbuReturnExecutor:
+    """Single audited SBU write, separately authorized from Utility hold."""
+    def __init__(self, journal: Any, transport: Any, authorization: SbuReturnAuthorization,
+                 *, clock: Callable[[], datetime] | None = None, freshness_limit_seconds: float = 180):
+        self.journal, self.transport, self.authorization = journal, transport, authorization
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.freshness_limit_seconds = freshness_limit_seconds
+
+    async def return_to_sbu(self, evidence: SbuReturnEvidence, *, command_budget_available: bool) -> UtilityHoldResult:
+        if self.authorization.ready is not True:
+            return UtilityHoldResult("REFUSED", "SBU_AUTHORIZATION_DISABLED")
+        if (type(evidence) is not SbuReturnEvidence or not evidence.session_id
+                or evidence.eligibility_0086_approved is not True
+                or evidence.independent_reserve_verified is not True or evidence.battery_ready is not True
+                or evidence.manual_override is not False or evidence.emergency_active is not False
+                or evidence.lockout_active is not False or command_budget_available is not True):
+            return UtilityHoldResult("REFUSED", "SBU_READINESS_OR_INTERLOCK_BLOCKED")
+        now = _aware(self.clock())
+        if now is None:
+            return UtilityHoldResult("REFUSED", "EVALUATION_TIME_INVALID")
+        acquired = False
+        command_id = hashlib.sha256((self.authorization.device_identity_digest + "|sbu|" + evidence.session_id).encode()).hexdigest()
+        try:
+            catalogue_read = await self.transport.read_catalogue()
+            catalogue = catalogue_read.catalogue
+            if not _catalogue_is_exact(catalogue) or not _fresh(catalogue_read.received_at, now, self.freshness_limit_seconds):
+                return UtilityHoldResult("REFUSED", "CATALOGUE_MAPPING_UNVERIFIED")
+            target_key = validate_catalogue_value(OutputField.PRIORITY, SBU, catalogue, installation_voltage_class=24)
+            before = await self.transport.read_setting()
+            current = parse_reported(OutputField.PRIORITY, before.value)
+            charger = await self.transport.read_charger_setting()
+            charger_mode_value = "_".join(charger.value.strip().lower().split()) if isinstance(charger.value, str) else None
+            if charger_mode_value == "solar_and_utility":
+                charger_mode_value = "solar_and_mains"
+            checked = _aware(self.clock())
+            if (checked is None or not _fresh(before.received_at, checked, self.freshness_limit_seconds)
+                    or not _fresh(charger.received_at, checked, self.freshness_limit_seconds)
+                    or current != UTILITY or charger_mode_value != "solar_only"):
+                return UtilityHoldResult("REFUSED", "PREWRITE_SETTINGS_UNVERIFIED", reported_priority=current)
+            if not await self.journal.acquire():
+                return UtilityHoldResult("REFUSED", "LOCK_UNAVAILABLE", command_id, current)
+            acquired = True
+            await self.journal.available()
+            prior = await self.journal.find_by_command_key(command_id)
+            if prior is not None or await self.journal.unresolved():
+                return UtilityHoldResult("REFUSED", "IDEMPOTENCY_OR_UNRESOLVED_INTENT", command_id, current)
+            race = await self.transport.read_setting()
+            race_value = parse_reported(OutputField.PRIORITY, race.value)
+            if race_value != current or not _fresh(race.received_at, _aware(self.clock()), self.freshness_limit_seconds):
+                return UtilityHoldResult("REFUSED", "PREWRITE_RACE", command_id, race_value)
+            await self.journal.intent(command_id, OutputField.PRIORITY.value, UTILITY, SBU, command_id)
+            await self.journal.record_observation(command_id + "-attempt", command_id, "WRITE_ATTEMPT", target_key)
+            try:
+                await self.transport.write_sbu_priority()
+                after = await self.transport.read_setting()
+                value = parse_reported(OutputField.PRIORITY, after.value)
+            except BaseException:
+                await asyncio.shield(self._unknown(command_id))
+                return UtilityHoldResult("UNKNOWN", "WRITE_OUTCOME_UNCERTAIN", command_id, current, hardware_write_attempted=True)
+            fresh = _fresh(after.received_at, _aware(self.clock()), self.freshness_limit_seconds)
+            await self.journal.record_observation(command_id + "-readback", command_id, "POST_WRITE_READBACK", value if fresh else "STALE")
+            await self.journal.finish(command_id, "VERIFIED" if fresh and value == SBU else "MISMATCH" if fresh else "UNKNOWN")
+            if fresh and value == SBU:
+                return UtilityHoldResult("VERIFIED", "REPORTED_SETTING_ONLY", command_id, SBU, hardware_write_attempted=True)
+            return UtilityHoldResult("MISMATCH" if fresh else "UNKNOWN", "POST_WRITE_READBACK_MISMATCH", command_id, value, hardware_write_attempted=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return UtilityHoldResult("REFUSED", "SBU_EXECUTION_PRECONDITION_FAILED", command_id)
+        finally:
+            if acquired:
+                try:
+                    await self.journal.release()
+                except Exception:
+                    pass
+
+    async def _unknown(self, command_id: str) -> None:
+        try:
+            await self.journal.record_observation(command_id + "-unknown", command_id,
+                                                  "POST_WRITE_READBACK", "UNKNOWN")
+        except Exception:
+            pass
+
+
+class SeasonalUtilityExecutor:
+    """Audited Utility precondition for a discretionary seasonal charge.
+
+    This is deliberately separate from UtilityHoldCoordinator: it runs before
+    the charger is switched to Solar + Mains and never authorizes SBU.
+    """
+
+    def __init__(self, journal: Any, transport: Any, authorization: UtilityHoldAuthorization,
+                 *, clock: Callable[[], datetime] | None = None, freshness_limit_seconds: float = 180):
+        self.journal, self.transport, self.authorization = journal, transport, authorization
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.freshness_limit_seconds = freshness_limit_seconds
+
+    async def establish_utility(self, *, session_id: str, seasonal_request: bool) -> UtilityHoldResult:
+        if self.authorization.ready is not True:
+            return UtilityHoldResult("REFUSED", "UTILITY_AUTHORIZATION_DISABLED")
+        if not isinstance(session_id, str) or not session_id or seasonal_request is not True:
+            return UtilityHoldResult("REFUSED", "SEASONAL_REQUEST_UNVERIFIED")
+        now = _aware(self.clock())
+        if now is None:
+            return UtilityHoldResult("REFUSED", "EVALUATION_TIME_INVALID")
+        command_id = hashlib.sha256((self.authorization.device_identity_digest + "|seasonal-utility|" + session_id).encode()).hexdigest()
+        acquired = False
+        try:
+            catalogue_read = await self.transport.read_catalogue()
+            catalogue = catalogue_read.catalogue
+            if not _catalogue_is_exact(catalogue) or not _fresh(catalogue_read.received_at, _aware(self.clock()), self.freshness_limit_seconds):
+                return UtilityHoldResult("REFUSED", "CATALOGUE_MAPPING_UNVERIFIED", command_id)
+            target = validate_catalogue_value(OutputField.PRIORITY, UTILITY, catalogue, installation_voltage_class=24)
+            current_read = await self.transport.read_setting()
+            current = parse_reported(OutputField.PRIORITY, current_read.value)
+            if not _fresh(current_read.received_at, _aware(self.clock()), self.freshness_limit_seconds):
+                return UtilityHoldResult("REFUSED", "OUTPUT_READBACK_STALE", command_id, current)
+            if current not in (UTILITY, SBU):
+                return UtilityHoldResult("REFUSED", "OUTPUT_READBACK_UNRECOGNIZED", command_id, current)
+            if not await self.journal.acquire():
+                return UtilityHoldResult("REFUSED", "LOCK_UNAVAILABLE", command_id, current)
+            acquired = True
+            await self.journal.available()
+            prior = await self.journal.find_by_command_key(command_id)
+            if await self.journal.unresolved():
+                return UtilityHoldResult("REFUSED", "IDEMPOTENCY_OR_UNRESOLVED_INTENT", command_id, current)
+            if current == UTILITY:
+                if prior is not None and prior.get("status") != "VERIFIED":
+                    return UtilityHoldResult("REFUSED", "IDEMPOTENCY_OR_UNRESOLVED_INTENT", command_id, current)
+                race = await self.transport.read_setting()
+                race_value = parse_reported(OutputField.PRIORITY, race.value)
+                if race_value != UTILITY or not _fresh(race.received_at, _aware(self.clock()), self.freshness_limit_seconds):
+                    return UtilityHoldResult("REFUSED", "PREWRITE_RACE", command_id, race_value)
+                return UtilityHoldResult("VERIFIED", "UTILITY_ALREADY_REPORTED", command_id, UTILITY)
+            if prior is not None:
+                return UtilityHoldResult("REFUSED", "IDEMPOTENCY_OR_UNRESOLVED_INTENT", command_id, current)
+            race = await self.transport.read_setting()
+            race_value = parse_reported(OutputField.PRIORITY, race.value)
+            if race_value != SBU or not _fresh(race.received_at, _aware(self.clock()), self.freshness_limit_seconds):
+                return UtilityHoldResult("REFUSED", "PREWRITE_RACE", command_id, race_value)
+            await self.journal.intent(command_id, OutputField.PRIORITY.value, SBU, UTILITY, command_id)
+            await self.journal.record_observation(command_id + "-attempt", command_id, "WRITE_ATTEMPT", target)
+            try:
+                await self.transport.write_output_priority(target)
+                after = await self.transport.read_setting()
+                value = parse_reported(OutputField.PRIORITY, after.value)
+            except BaseException:
+                try:
+                    await asyncio.shield(self.journal.record_observation(command_id + "-unknown", command_id, "POST_WRITE_READBACK", "UNKNOWN"))
+                except BaseException:
+                    pass
+                return UtilityHoldResult("UNKNOWN", "WRITE_OUTCOME_UNCERTAIN", command_id, current, hardware_write_attempted=True)
+            fresh = _fresh(after.received_at, _aware(self.clock()), self.freshness_limit_seconds)
+            await self.journal.record_observation(command_id + "-readback", command_id, "POST_WRITE_READBACK", value if fresh else "STALE")
+            await self.journal.finish(command_id, "VERIFIED" if fresh and value == UTILITY else "MISMATCH" if fresh else "UNKNOWN")
+            if fresh and value == UTILITY:
+                return UtilityHoldResult("VERIFIED", "REPORTED_SETTING_ONLY", command_id, UTILITY, hardware_write_attempted=True)
+            return UtilityHoldResult("MISMATCH" if fresh else "UNKNOWN", "POST_WRITE_READBACK_MISMATCH", command_id, value, hardware_write_attempted=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return UtilityHoldResult("REFUSED", "UTILITY_EXECUTION_PRECONDITION_FAILED", command_id)
+        finally:
+            if acquired:
+                try:
+                    await self.journal.release()
+                except Exception:
+                    pass
+
+
 def _aware(value: object) -> datetime | None:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         return None

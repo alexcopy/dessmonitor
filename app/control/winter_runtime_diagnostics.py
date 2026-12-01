@@ -17,11 +17,13 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from app.control.adaptive_output_policy import (
+    ForecastObservation,
     OutputPolicyBaseline,
     OutputTelemetry,
     evaluate_output_policy,
 )
 from app.control.adaptive_telemetry import validate_sun_times
+from app.control.dess_measurement_time import verified_measurement_time
 from app.control.grid_output_interlock import (
     ChargePolicyProvenance,
     ChargePolicyStatus,
@@ -158,9 +160,18 @@ class WinterRuntimeDiagnostics:
     """Evaluate Task 0078 from the current DESS observation, never from web input."""
 
     def __init__(self, baseline: OutputPolicyBaseline | None = None,
-                 history_provider: Callable[[], Any] | None = None):
+                 history_provider: Callable[[], Any] | None = None,
+                 pv_context_provider: Callable[[], Any] | None = None,
+                 forecast_provider: Callable[[], Any] | None = None):
         self.baseline = baseline if type(baseline) is OutputPolicyBaseline else OutputPolicyBaseline()
         self.history_provider = history_provider
+        # Commissioned PV context and a response-bound forecast (Task 0088).
+        # Absent providers keep the previous fail-closed behaviour.
+        self.pv_context_provider = pv_context_provider
+        self.forecast_provider = forecast_provider
+        self.last_coordination_decision: Any | None = None
+        self.last_interlock_inputs: Any | None = None
+        self.clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         self.persistence_status = "disabled"
         self.failure_count = 0
         # Receipt time of the data the current result actually represents;
@@ -226,8 +237,18 @@ class WinterRuntimeDiagnostics:
         if sun is not None:
             daylight_remaining = max(0.0, (sunset - now).total_seconds() / 3600.0)
         pv_context = PvContext(timezone_verified=sun is not None)
+        if self.pv_context_provider is not None:
+            provided = self.pv_context_provider()
+            # A commissioned context never verifies the timezone without valid sun times.
+            pv_context = (replace(provided, timezone_verified=provided.timezone_verified and sun is not None)
+                          if type(provided) is PvContext else PvContext())
+        forecast = self.forecast_provider() if self.forecast_provider is not None else None
+        if type(forecast) is not ForecastObservation:
+            forecast = None
         snapshot = OutputTelemetry(
-            observed_at=None,  # DESS timestamp/gts/device_observed_at are unverified
+            # Only a measurement time verified under a commissioned contract;
+            # receipt time is never substituted.
+            observed_at=verified_measurement_time(data),
             received_at=received,
             working_mode=getattr(data, "working_state", None),
             output_power_w=_number(getattr(data, "output_power", None)),
@@ -238,6 +259,7 @@ class WinterRuntimeDiagnostics:
             battery_soc=_number(getattr(data, "battery_capacity", None)),
             sunrise=sunrise,
             sunset=sunset,
+            forecast=forecast,
         )
         history = self._history()
         priority = getattr(data, "output_priority", None)
@@ -266,7 +288,7 @@ class WinterRuntimeDiagnostics:
     def observe(self, data: Any, *, received_at: datetime, sun_times: object | None = None,
                 evaluated_at: datetime | None = None,
                 fingerprint: str | None = None) -> WinterDiagnosticSnapshot:
-        now = _utc(evaluated_at) or datetime.now(timezone.utc)
+        now = _utc(evaluated_at) or self.clock()
         try:
             inputs = self.build_inputs(data, received_at=received_at, sun_times=sun_times, evaluated_at=now)
             self._pending_inputs = replace(
@@ -322,8 +344,10 @@ class WinterRuntimeDiagnostics:
                 freshness=UNAVAILABLE,
                 received_at=self._received_at.isoformat(),
                 receipt_age_seconds=None,
-                measurement_time=None,
-                timestamp_quality="device_time_unverified",
+                measurement_time=(inputs.snapshot.observed_at.isoformat()
+                                  if inputs.snapshot.observed_at is not None else None),
+                timestamp_quality=("device_time_verified_under_contract"
+                                   if inputs.snapshot.observed_at is not None else "device_time_unverified"),
                 last_successful_evaluation=now.isoformat(),
                 last_failure_at=self._latest.last_failure_at,
                 diagnostic_failure=None,
@@ -424,14 +448,24 @@ class WinterRuntimeDiagnostics:
         desired = value.get("desired_charger_mode")
         if not isinstance(desired, str):
             desired = value.get("desired_mode") if isinstance(value.get("desired_mode"), str) else None
+        # Controller metadata validity only (RUNTIME_STATUS); never a device readback.
+        evaluated_at = None
+        raw_at = value.get("evaluated_at")
+        if isinstance(raw_at, str):
+            try:
+                evaluated_at = _utc(datetime.fromisoformat(raw_at))
+            except ValueError:
+                evaluated_at = None
+        verified = (value.get("verified") is True and evaluated_at is not None
+                    and value.get("provenance") == ChargePolicyProvenance.RUNTIME_STATUS.value)
         try:
             return ChargePolicyStatus(
                 state=state,
                 emergency_active=emergency,
                 desired_charger_mode=desired,
-                evaluated_at=None,
+                evaluated_at=evaluated_at if verified else None,
                 provenance=ChargePolicyProvenance.RUNTIME_STATUS,
-                verified=False,
+                verified=verified,
             )
         except (TypeError, ValueError):
             return None
@@ -471,10 +505,14 @@ class WinterRuntimeDiagnostics:
                              fingerprint: str | None = None,
                              policy_status: object = None,
                              charger_observation: ChargerObservation | None = None,
-                             priority_observation: SettingObservation | None = None) -> WinterDiagnosticSnapshot:
+                             priority_observation: SettingObservation | None = None,
+                             durable_state: DurableInterlockState | None = None,
+                             persistence_available: bool = False) -> WinterDiagnosticSnapshot:
         """Evaluate Task 0080 after charging status publication for this response."""
-        now = _utc(evaluated_at) or datetime.now(timezone.utc)
+        now = _utc(evaluated_at) or self.clock()
         self._last_control_context = None
+        self.last_coordination_decision = None
+        self.last_interlock_inputs = None
         received = _utc(received_at)
         pending = self._pending_inputs
         if (received is None or pending is None or pending.snapshot.received_at != received
@@ -496,6 +534,10 @@ class WinterRuntimeDiagnostics:
         policy = self._charge_policy_status(policy_status)
         interlock_snapshot = replace(pending.interlock_inputs.snapshot, charger=charger, policy=policy)
         interlock_inputs = replace(pending.interlock_inputs, snapshot=interlock_snapshot)
+        if type(durable_state) is DurableInterlockState:
+            # Supplied only by the coordination loop from its confirmed durable store.
+            interlock_inputs = replace(interlock_inputs, durable_state=durable_state)
+        self.last_interlock_inputs = interlock_inputs
         receipt = ReceiptObservation(snapshot=interlock_snapshot, received_at=received,
                                      fingerprint=fingerprint if isinstance(fingerprint, str) else None)
         self._coordination_history.append(receipt)
@@ -512,8 +554,10 @@ class WinterRuntimeDiagnostics:
                 evaluated_at=now,
                 receipt_history=tuple(self._coordination_history),
                 priority=priority,
-                persistence_available=False,
+                # True only when this cycle's runtime event was written and read back.
+                persistence_available=persistence_available is True,
             )
+            self.last_coordination_decision = decision
             control = evaluate_coordinated_control(
                 decision,
                 charger=charger,
@@ -571,6 +615,12 @@ class WinterRuntimeDiagnostics:
             })
             self._latest = replace(self._latest, coordination=payload)
         return result
+
+    def update_coordination_status(self, **fields: Any) -> None:
+        """Attach runtime executor state without changing the winter decision."""
+        payload = dict(self._latest.coordination)
+        payload.update(fields)
+        self._latest = replace(self._latest, coordination=payload)
 
     def set_persistence_status(self, status: str) -> None:
         self.persistence_status = status if status in _PERSISTENCE_STATES else "degraded"

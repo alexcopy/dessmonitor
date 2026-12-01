@@ -1,0 +1,597 @@
+TASK 0086 — EASUN INVERTER STABILITY / ANTI-FLAPPING
+
+OPERATOR REVISION — SOLAR-CONFIRMED, LOAD-AWARE BOUNDED TRIAL
+
+This revision replaces conflicting wording in the original target decision
+contract below. It remains a planning and shadow-analysis task; no runtime
+control change, output write, hardware operation or commissioning is granted.
+The previous independent rejection remains intact and requires a fresh review.
+The working tree is on feat/0087-seasonal-utility-sbu-cycle, with uncommitted
+0087 work. The requested feat/0086-inverter-stability-energy-eligibility
+branch does not exist locally. This artifact is revised in place without a
+branch switch or changes to 0087. Its earlier clean-master precondition is
+historical, not a description of the current working tree.
+
+REVIEW CORRECTIONS — CONTRACT AND DETERMINISTIC GUARDS
+
+The producer is evaluate_output_policy in app/control/adaptive_output_policy.py,
+returning an immutable BatteryTrialAssessment alongside its advisory result.
+The read-only consumer is evaluate_coordinated_control in
+app/control/coordinated_charger_output_priority.py; it reports the candidate
+without producing an executable SBU decision. The existing 0087 boolean
+SbuReturnEvidence is not this contract; no mapping to it is authorized here.
+
+VERIFIED_RESERVE_ELIGIBLE additionally requires reserve Wh, authenticated
+source and battery identity, observation units and timestamps, calibration and
+validation record, safety-limit revision, minimum reserve, and bound interlock
+and session. Validate finite nonnegative values, provenance, identity, range,
+expiry, continuity and reserve margin; absent source yields UNKNOWN. The
+BOUNDED_TRIAL_CANDIDATE carries no reserve claim and requires all trial gates,
+advisory authorization and an unexpired policy revision. INELIGIBLE records
+a known failed guard; UNKNOWN records missing or contradictory inputs. An
+identity/session/interlock mismatch, expiry, restart or changed settings
+invalidates every positive candidate. Test these and a labelled synthetic fake
+consumer; caller booleans cannot create production-positive results.
+
+Use commissioned finite parameters for minimum PV W, PV-to-load margin W,
+maximum load W, minimum charging current, maximum voltage decline over the
+qualification window, sample age/gap, minimum independent sample count,
+sunshine and settling durations, protective voltage, severe-sag limit,
+violation persistence and recovery hysteresis. Missing or inconsistent values
+yield UNKNOWN. A sample qualifies only if PV meets both the minimum and total
+output load plus margin, charging current meets its minimum, and voltage
+decline from the first qualified sample is within tolerance. Require the
+configured sample count spanning the full interval, with gaps within the limit.
+Reset sunshine qualification on failed predicates, stale/duplicate samples,
+missing input, excessive gap, restart or changed session. Fresh verified
+Solar-only readback starts settling; reset it on loss of verified Utility or
+Solar-only state, unreliable telemetry, discrepancy or restart. At the exact
+duration boundary, pass only if all sample and continuity gates pass.
+
+Future active-trial monitoring begins at verified SBU setting readback, even
+while physical mode is pending. Unknown mode past the commissioned deadline
+or telemetry loss fails the trial and requests protective fallback when safely
+authorized; do not claim Invert operation. A commissioned severe-sag limit or
+immediate drop triggers fallback on the first valid sample, bypassing normal
+persistence/dwell. A protective-voltage violation triggers fallback after its
+commissioned continuous persistence; missing samples are telemetry loss.
+Recovery above the threshold plus hysteresis clears a pending ordinary
+violation only before fallback and never clears failed-trial lockout. Test
+exact thresholds, persistence, deadline and telemetry-loss boundaries.
+
+The future 0087 amendment must specify TRIAL -> FALLBACK_PENDING ->
+FAILED_TRIAL_LOCKOUT on verified Utility readback. Persist failure and lockout
+before a protective write. A separately typed Utility-only authority verifies
+identity, Solar-only charger, catalogue, readback, authorization, shared
+journal and absence of unresolved intent; it performs one serialized intent
+and readback. Refusal or unavailable verification yields FAULT_HOLD; timeout,
+mismatch or uncertainty yields UNKNOWN_PENDING and persistent lockout, with
+no automatic retry or opposite write. Emergency charging remains independent.
+On restart preserve intent and lockout, reconcile read-only, and require
+authorized resolution. Test refusal, mismatch, timeout, journal failure and
+restart at each step.
+
+EVIDENCE CLASSES AND INTERFACE
+
+VERIFIED_RESERVE_ELIGIBLE requires an independently authenticated, calibrated
+BMS/shunt source bound to the battery and approved usable-energy limits. None
+is connected today, so this result is unavailable. A telemetry-based trial
+candidate must never be represented as verified reserve, usable Wh, SOC or
+confirmed capacity. INELIGIBLE means a known failed safety or trial guard;
+UNKNOWN means evidence, continuity, identity or capability is insufficient.
+BOUNDED_TRIAL_CANDIDATE means only the independently reviewed telemetry trial
+gates passed; it remains advisory and has no authority to execute a command.
+
+Define one immutable assessment produced by the existing adaptive policy and
+consumed by the existing coordinator, with: result class and reason codes;
+inverter identity digest; optional battery identity and its verification
+status; active recovery-session ID; exact interlock snapshot identity and
+revision; observed output priority, charger source and working mode separately;
+sample fingerprints, measurement-time provenance, received times, continuity
+and freshness; total output W, PV W, charge and discharge current, battery
+voltage and its trend; sun and forecast issue/validity evidence; approved
+policy revision, authorization level, evaluation time and explicit expiry.
+Bind all evidence to the same inverter and session. Reject missing, future,
+stale, repeated, contradictory or mismatched data; repeated DESS frames are
+not independent measurements. Receipt time brackets an observation and does
+not establish device measurement time. Recompute after restart and just
+before any future command; a persisted candidate or caller-supplied boolean
+does not authorize a transition. No invented battery identity or reserve.
+
+SEASONAL STATE MACHINE — SHADOW SPECIFICATION
+
+All thresholds below are operator proposals needing equipment-specific
+commissioning, explicit units and independently reviewed bounds. Configure
+them only through an approved validated policy; missing values mean UNKNOWN.
+Emergency protection and hardware backup always take precedence.
+
+UTILITY_RECOVERY: short-day recovery requires valid seasonal entry,
+authorization and grid evidence. For discretionary Solar + mains, confirm
+Utility output through readback before requesting charger source. Any observed
+Solar + mains/SBU conflict is a visible fault. Emergency charging proceeds
+immediately even when Utility cannot be established; report the conflict and
+reconcile through the authorized protective path as soon as safely possible.
+The 27.0–27.1 V proposal is one possible recovery completion input after
+approved battery and charger limits are established, not reserve evidence;
+27.5 V is not the recovery target. Setting priority alone does not prove the
+physical battery load is disconnected: require verified backup/transfer
+behavior, report actual working mode and retain the conflict on uncertainty.
+
+GRID_CHARGING_RELEASED: on approved recovery completion, maintain Utility,
+request Solar only via the sole charger authority and verify fresh charger
+and output readback. Start a commissioned 15–20 minute settling interval at
+the verified readback. Block a trial throughout it. Observe voltage and
+trend, inverter-reported PV charging current, PV power and full output load.
+Do not call voltage rebound recharge. Interruption, restart, uncertain
+readback or a gap invalidates continuity and restarts qualification after
+fresh reconciliation; no commands are inferred from state alone.
+
+SOLAR_OPPORTUNITY_CONFIRMATION: require trusted same-day sunrise and
+installation timezone, now after sunrise, and a fresh favorable forecast with
+issue time and validity covering the evaluation horizon. Require measured PV
+useful relative to total output load and nondeclining voltage and current
+evidence across a continuous commissioned 30–60 minute interval. Determine
+the useful PV margin, sampling gap and trend tolerance at commissioning;
+absence makes UNKNOWN. An isolated spike, stale forecast, intervening gap,
+insufficient PV or declining voltage resets or suspends the timer. A clock
+interval or forecast alone cannot prove sustained independent observations.
+
+LOAD_AWARE_TRIAL: after both intervals, require fresh independent observations,
+valid inverter current semantics, no manual control, emergency, unresolved
+intent, active cooldown or interlock block, and commissioned protective
+limits. About 500 W total output is an operator candidate; about 1000 W is a
+routine-trial block unless independently approved evidence supports a separate
+high-load policy. These examples are not defaults or hardware limits. Require
+measured PV contribution, discharge current and voltage trend together; high
+load is INELIGIBLE, unreliable evidence is UNKNOWN. Passing yields only
+BOUNDED_TRIAL_CANDIDATE and does not bypass any existing interlock HOLD/BLOCK.
+
+CONTROLLED_SBU_TRIAL: execution is outside this task. A future independently
+reviewed Task 0087 amendment must define a separate bounded-trial authorization
+and executor binding to the expiring assessment, without weakening the
+existing BATTERY_ELIGIBILITY_UNAVAILABLE gate or mapping trial eligibility to
+verified reserve. Immediately before any write, require fresh Solar-only and
+Utility readbacks, exact device identity and catalogue, verified grid backup,
+commissioned limits, manual/operator authorization, valid journal and no
+unresolved intent; repeat evidence and interlock checks under the shared
+arbiter lock. Use one audited intent, read-before-write and post-write
+readback; uncertain outcomes freeze discretionary commands until independently
+authorized reconciliation. Distinguish reported SBU from physical Invert.
+
+LOADED_VOLTAGE_OBSERVATION: after confirmed SBU setting and observed physical
+mode, record pre-switch voltage, loaded sag and subsequent independent
+voltage/current, output load, PV and weather observations. The proposed 26.0 V
+protective termination and 25.5 V deep-sag example are uncommissioned, not
+device settings. A later approved equipment-specific policy must define
+threshold persistence, hysteresis, severe-sag immediate action, telemetry-loss
+behavior and finite monitoring windows. Urgent protection must not wait for
+the deeper example or normal dwell. Software sampling cannot guarantee
+prevention of a hardware voltage collapse; independent protections remain
+authoritative.
+
+FAILED_TRIAL_FALLBACK: on an approved protective trigger, a separately
+authorized Utility operation must support Solar-only charger state; the current
+UtilityHoldCoordinator requires Solar + mains and cannot do this. A future
+0087 amendment must specify a distinct protective Utility authority, shared
+journal/lock, precise preconditions and outcome reconciliation rather than
+pretending the existing executor covers it. Verify Utility readback, retain
+Solar only, record load/PV/voltage trend/reason and persist escalating
+anti-flapping lockout. Do not initiate mains charging merely because a trial
+failed; independent emergency charging retains precedence. On uncertain output
+write do not retry or countermand blindly; preserve fault and follow approved
+operator recovery. Restart restores lockout and requires fresh evidence.
+
+NORMAL_SOLAR_OPERATION: a successful bounded trial requires commissioned
+loaded observation duration and stable independent samples; then monitor full
+load, PV, voltage/current trend and actual mode. Avoid redundant writes. Loss
+of evidence or a protective trigger returns to the appropriate hold/fallback;
+never assume a configured output setting proves the physical mode.
+
+INTEGRATION AND DEPENDENCIES
+
+Task 0087 currently enforces BATTERY_ELIGIBILITY_UNAVAILABLE and its plan,
+whose review records CURRENT VERDICT: APPROVED at line 317,
+plan requires independent reserve for SBU. The operator's trial proposal
+cannot unlock that gate. Before any active bounded trial or Solar-only
+protective fallback, a separate 0087 plan amendment and independent review
+must specify the trial result consumer, independent authorization, producer
+provenance, fail-closed restart and race behavior, separate protective Utility
+executor, shared durable journal and command budgets. Hardware commissioning
+and explicit operator enablement are additional gates. Synthetic evidence never
+becomes production authorization. Task 0086 implements advisory assessment
+only after its own plan review; the original 0087 artifacts are unchanged.
+
+DETERMINISTIC SYNTHETIC VALIDATION TO ADD AFTER REVIEW
+
+Use fake transports, injected clocks and explicitly synthetic fixture metadata.
+Assert ordered Utility readback before discretionary grid charging; persistent
+emergency bypass and visible mismatch; Solar-only readback and 15–20 minute
+settling; sunrise without PV; sustained 30–60 minute useful PV; brief spikes,
+cloud gaps and falling voltage; 500 W candidate with every gate and 1000 W
+routine block; expired/mismatched assessment and repeated or stale samples;
+manual override, unknown current, uncertain commands, grid interruption and
+restart; approved simulated 26 V or severe sag fallback to Utility with Solar
+only, no automatic mains restart, durable lockout and no duplicate commands.
+Test verified-reserve eligibility separately with an explicitly test-only
+source-backed fixture and verify missing real source remains UNKNOWN. No test
+claims historical measurements or proves hardware behavior.
+
+AGENT
+
+plan
+
+MODE
+
+implementation — planning only; no executable-code change in this task.
+
+BRANCH
+
+feat/0086-inverter-stability-energy-eligibility
+
+PR
+
+0086-inverter-stability-energy-eligibility
+
+REPOSITORY PRECONDITION
+
+The required read-only precondition was run before the repository audit:
+
+git rev-parse --verify HEAD
+  ecec975f4c8d5856c2accbeab0fc93df4947d396
+git branch --show-current
+  master
+git status --short
+  clean
+
+No branch, commit, push, deployment, device request, credential use or
+production service was performed. This planning task creates only this file.
+
+EXECUTIVE FINDING
+
+The reported Line Mode / Invert Mode cycling is not yet attributable to the
+application. The active DESS writer is BatteryChargeController, which changes
+charger-source priority through bat_charger_source_priority and preserves
+emergency charging. It does not control inverter output-source return
+thresholds. SolarAwareController controls configured Tuya loads and its
+voltage values are relay-load thresholds, not inverter Line/Invert thresholds.
+RuntimeUtilityHold is one-way protection: it can request Output Source Priority
+Utility during a verified Solar + Mains charging session, but it does not
+request SBU or restore battery operation. The normal runtime observes physical
+Line/Invert changes; it does not currently command them.
+
+The working hypothesis is that a loaded battery may recover voltage after the
+inverter returns to Line Mode, while usable energy, solar support and reserve
+have not recovered. This is a testable hypothesis, not a diagnosis. The first
+implementation milestone must distinguish observed device transitions and
+their receipt-time brackets from application proposals/commands, charger
+priority, output priority, Working Mode and Tuya managed-load state.
+
+DOCUMENTED DESS BOUNDARY
+
+The official DESS documentation states that queryDeviceCtrlField returns
+control field IDs and advertised enumeration key/label pairs;
+queryDeviceCtrlValue returns the current field id/value; ctrlDevice accepts an
+id/value and returns an opaque device response. These facts support discovery,
+readback and later guarded execution, but a successful ctrlDevice response is
+not proof that the inverter physically changed Line/Invert behavior.
+
+References:
+
+- https://api.dessmonitor.com/en/chapter5/queryDeviceCtrlField.html
+- https://api.dessmonitor.com/en/chapter5/queryDeviceCtrlValue.html
+- https://api.dessmonitor.com/en/chapter5/ctrlDevice.html
+
+CURRENT EVIDENCE AND LIMITS
+
+- InverterMonitor polls DESS nominally every 60 seconds. DESS device
+  timestamps have no verified measurement-time contract; receipt time is the
+  trusted bracket for current diagnostics.
+- AdaptiveTelemetryRecorder fingerprints responses, rejects repeated/cached
+  payloads for independent-event purposes, records mode transitions and
+  preserves gaps. It remains the single runtime observation hand-off.
+- inverter_metrics stores reported channels and collection time, not a trusted
+  device sample time or device sample identifier. A changed payload is only a
+  proxy for a new sample.
+- Stored channels include output watts, PV watts, battery voltage,
+  charge/discharge current, reported SOC, charger priority, output priority,
+  working mode and mains status. Battery chemistry, temperature, BMS/shunt
+  reserve, calibrated SOC and external charging are not authoritative.
+- OpenWeatherService stores hourly forecast data and exact UTC sunrise/sunset
+  in output_shadow_sun_times, but does not publish a complete forecast
+  issue/freshness contract. ShadowOutputMonitor currently supplies
+  forecast=None. SolarAwareController uses integer hours and controls Tuya
+  loads only.
+- sag_learning already accepts independently identified, source-verified,
+  comparable Invert Mode samples and refuses to treat voltage rebound or Line
+  Mode charging as recharge evidence. It currently learns paired sag, not a
+  1/3/5/10/15-minute trajectory or a 5–30-minute uncertainty envelope.
+- online_output_learning rejects duplicate cached observations, preserves
+  collection-time limitations, persists bounded proposal/cooldown state,
+  separates hypothetical proposals from external write reports and never
+  commands hardware. Its baselines and virtual thresholds are research
+  inputs, not device safety limits.
+- Existing adaptive policy already supplies HOLD/BLOCK/CONSIDER, freshness,
+  measured-output demand, PV context, sag/rebound reasons, dwell, cooldown and
+  churn lockout concepts. Extend these rather than replacing them.
+
+HARD SAFETY RULES
+
+1. Do not add a second controller, DESS poller, Tuya writer or parallel policy.
+2. Do not infer output-threshold IDs, numeric encodings, chemistry, BMS limits,
+   or safe voltage values from labels, examples or historical coincidence.
+3. Do not treat 27.0 V or 27.5 V as a safe setting; they are replay scenarios
+   only until operator-approved hardware/battery evidence exists.
+4. Do not use voltage rebound after load removal as proof of charge or reserve.
+5. Do not use reported SOC as the sole battery-eligibility criterion.
+6. Do not count repeated DESS responses, cached rows or interpolated gaps as
+   independent evidence.
+7. Emergency charger behavior, hardware protection and manual control outrank
+   optional anti-flapping delays.
+8. ML may forecast or classify only in shadow/advisory form. It may not send
+   DESS or Tuya commands or bypass deterministic gates.
+9. Stale, contradictory, missing or unknown evidence produces HOLD/UNKNOWN,
+   never an optimistic battery-return candidate.
+10. A reported setting or command acknowledgement never proves physical
+    Line/Invert behavior.
+
+TARGET DECISION CONTRACT
+
+Extend the existing adaptive-output decision contract with explicit energy and
+stability states, without making any state a command:
+
+- HOLD_UTILITY — retain conservative utility protection.
+- WAIT_FOR_RECOVERY — voltage rebound or a short Line interval is insufficient.
+- BATTERY_READY_CANDIDATE — advisory only, requiring every gate.
+- BATTERY_TRIAL_OBSERVED — a physically observed Invert interval is measured,
+  not initiated by the application.
+- BATTERY_STABLE — comparable loaded evidence supports stability.
+- FAILED_TRIAL_LOCKOUT — a short/collapsing trial increases bounded lockout.
+- MANUAL_OVERRIDE — no automatic proposal or command.
+- EMERGENCY_PROTECTION — emergency behavior has precedence.
+- UNKNOWN — evidence quality or device capability is insufficient.
+
+Return-to-battery must require stronger evidence than the exit side: fresh,
+comparable observations; measured demand/PV context; valid forecast when used;
+verified reserve evidence for reserve eligibility, or the separate bounded
+trial gates without a reserve claim; no recent failed trial or
+churn lockout; minimum mains and battery dwell; and preserved hysteresis. A
+single high voltage, SOC increase, sunny forecast or reported setting cannot
+satisfy the gate.
+
+PHASE 0 — READ-ONLY ROOT-CAUSE AND CAPABILITY AUDIT
+
+Purpose: establish what actually changes and what only appears to change.
+
+Future implementation targets, if approved:
+
+- Extend read-only discovery/replay paths in
+  app/control/dess_control_discovery.py and app/control/adaptive_telemetry.py
+  only if required to record advertised fields, receipt time and provenance.
+- Use existing app/control/easun_output_mapping.py and
+  app/control/easun_live_output_transport.py for later readback; do not
+  invent IDs or call ctrlDevice in this phase.
+- Add no production command path and no live discovery call. An operator-only
+  commissioning procedure may later capture model, firmware, advertised
+  fields, current values, battery chemistry/BMS limits, output coverage and
+  actual return-to-grid/return-to-battery settings.
+
+Required outputs: a writer map; a capability matrix for charger priority,
+output priority, return thresholds, working mode and relay states; transition
+origin classification; and a replay data-quality report covering gaps,
+duplicates, missing current, invalid voltage, conflicting currents, stale
+weather and missing battery/BMS evidence.
+
+GO: controls and unknowns are mapped without live writes and replay separates
+physical observations from hypothetical decisions.
+NO-GO: any threshold or command is based only on the 21 transitions, SOC, or
+an inferred DESS field ID.
+
+PHASE 1 — DETERMINISTIC BATTERY-STABILITY MODEL IN SHADOW REPLAY
+
+Extend existing modules; do not create a competing runtime controller.
+
+Likely implementation files:
+
+- app/control/sag_learning.py — add bounded episode/trajectory evidence around
+  SagLearner. Track start voltage, output watts, discharge current, PV watts,
+  elapsed time from mode change, optional temperature/BMS provenance and an
+  explicit end reason. Derive 1/3/5/10/15-minute loaded horizons, and a
+  5–30-minute uncertainty envelope only when coverage exists. Missing horizons
+  remain UNKNOWN; do not interpolate gaps or mode changes.
+- app/control/adaptive_output_policy.py — add stability states/reasons,
+  stronger entry/exit hysteresis and evidence gates. Keep operator baselines
+  separate from bounded, expiring learned proposals; unavailable safety limits
+  remain unavailable.
+- app/control/shadow_output_monitor.py — feed the enriched policy from the
+  existing observation callback, preserve receipt-time semantics and bounded
+  history.
+- app/control/adaptive_telemetry.py — preserve exact fingerprints, transition
+  brackets and continuity labels; add only provenance needed by the model.
+- app/control/online_output_learning.py — label independent episodes and
+  outcome reasons without assuming solar-plus-battery is always an error or
+  high SOC makes utility operation an error. Use temporal feature/outcome
+  separation; ML remains advisory.
+- app/control/output_policy_config.py, only if the existing validated config
+  boundary needs a distinct output_source_policy section. Defaults remain
+  observe-only, allow_output_writes=false and unverified limits=null.
+
+Model rules: compare only comparable Invert episodes; use full measured output
+watts rather than Tuya totals; treat Line voltage recovery as rebound unless
+independent charging evidence establishes otherwise; use weather only with
+issue/valid-through/source/confidence evidence; and return UNKNOWN/HOLD when
+  chemistry or sensor semantics are unknown. Missing reserve makes verified
+  reserve eligibility UNKNOWN; the separately classified advisory bounded
+  trial may still be evaluated using all commissioned telemetry gates above.
+
+GO: replay is deterministic, preserves gaps/duplicates, emits no command and
+returns conservative results for unknown cases.
+NO-GO: model output becomes a command, rebound is called recharge, or learned
+values become safety limits without approval.
+
+PHASE 2 — FORECAST AND ENERGY-EVIDENCE INTEGRATION, SHADOW-ONLY
+
+Likely implementation files:
+
+- app/weather/openweather_service.py — publish read-only forecast receipt,
+  issue time, valid-through horizon, source, exact UTC sunrise/sunset and raw
+  hourly forecast. Preserve integer hour fields for existing relay behavior
+  until separately migrated.
+- app/control/shadow_output_monitor.py and
+  app/control/winter_runtime_diagnostics.py — pass fresh weather/energy
+  evidence through existing pure policy and coordination paths.
+- app/control/winter_energy_intelligence.py and
+  app/control/seasonal_output_strategy.py — reuse reserve, daylight, measured
+  PV, load and post-recovery gates; do not create a second reserve authority.
+- service/inverter_monitor.py and run.py — use the existing successful-response
+  observer/post-charge callback only if needed; add no poller, command wait or
+  competing writer.
+
+Estimate forecast PV and expected load separately, with confidence and expiry.
+Defer retained reserve estimates until a real verified source exists. Missing
+BMS reserve blocks verified reserve eligibility, not the distinct advisory
+bounded-trial assessment. Forecast quality cannot override a failed loaded
+trial, weak PV, short remaining daylight or stale telemetry.
+
+GO: current and proposed policies replay on identical historical data, with
+coverage/uncertainty and fewer hypothetical short trials without suppressing
+useful stable solar operation.
+NO-GO: virtual commands are counted as physical transitions or future samples
+leak into features.
+
+PHASE 3 — SHADOW ARBITRATION AND OPERATOR REVIEW
+
+Integrate energy readiness with existing deterministic gates:
+
+- app/control/coordinated_charger_output_priority.py and
+  app/control/runtime_utility_hold.py may consume it only as an additional
+  diagnostic/prerequisite. Utility protection during verified Solar + Mains
+  remains independent of battery-return eligibility.
+- BatteryChargeController remains the charging authority.
+- RuntimeUtilityHold remains one-way Utility protection and never becomes an
+  SBU/restoration controller.
+- Manual and emergency paths retain precedence.
+- If existing persistence cannot represent failed-trial/churn state, add a
+  separate bounded durable state only through a later approved plan. It must
+  be restart-safe and never treat stale evidence as current.
+
+Shadow reports must expose decision, reasons, evidence ages, trajectory
+horizons, uncertainty, lockout expiry, proposal-versus-command status and
+physical-transition provenance. Uncorrelated physical changes remain
+UNKNOWN_EXTERNAL_OR_DEVICE.
+
+GO: two independent reviewers agree every candidate is advisory,
+restart-safe and fail-closed, and the replay/test matrix passes.
+NO-GO: any output write, Tuya command, automatic SBU restoration or unreviewed
+change to emergency charging is introduced.
+
+PHASE 4 — HARDWARE-SPECIFIC EXECUTION (NOT AUTHORIZED BY THIS PLAN)
+
+Active inverter threshold control is not approved. A later plan would require
+operator-attested exact model/firmware, chemistry/BMS limits, installation
+voltage and manufacturer-approved thresholds; live read-only catalogue/value
+verification through the existing signed boundary; proof that the relevant
+field controls return-to-grid/battery rather than merely priority; read-before-
+write, race checks, post-write readback, durable intent, idempotency, locking,
+uncertain-outcome reconciliation, rate limits, manual override, arbitration,
+rollback and supervised commissioning. Missing any prerequisite means remain
+shadow/advisory and report the specific missing attestation.
+
+REQUIRED TEST MATRIX FOR FUTURE IMPLEMENTATION
+
+Add or extend fake-only tests for:
+
+1. 25.4 → 26.0 → 25.4 V with weak PV: rebound does not authorize return.
+2. 27.5 V start with rapid loaded sag: failed trial and escalating lockout.
+3. Independent reserve/BMS evidence with stable comparable load: advisory
+   candidate is possible, never a command.
+4. Cloudy winter day with short daylight: conservative HOLD.
+5. Stable productive PV and small measured demand: no unnecessary block.
+6. Unknown chemistry or stale/repeated/future/contradictory rows: UNKNOWN/HOLD.
+   Missing BMS makes verified reserve UNKNOWN. A synthetic no-BMS case may
+   produce an advisory bounded-trial candidate when every separate trial gate
+   passes; assert no verified reserve result and no command authority.
+7. Restart during lockout: state and expiry are preserved.
+8. Command/readback mismatch or uncertain outcome: no uncontrolled retry.
+9. 2 kW inverter load with 30 W managed Tuya loads: use measured output watts.
+10. Emergency loss of mains: emergency path is not delayed or blocked.
+11. Physical Line/Invert changes without app command: external/device origin.
+12. Temporal ML split: no future samples or outcome labels in features.
+
+Tests use fake DESS responses/transports and deterministic local data only; no
+endpoint, credential, Tuya, production database or hardware call is allowed.
+
+FUTURE FILE MAP
+
+Phase 0/1 likely changes:
+
+- app/control/adaptive_output_policy.py
+- app/control/sag_learning.py
+- app/control/shadow_output_monitor.py
+- app/control/adaptive_telemetry.py
+- app/control/online_output_learning.py
+- app/control/output_policy_config.py, only if required by validation
+- tests/test_adaptive_output_policy.py
+- tests/test_sag_learning.py
+- tests/test_easun_anti_flapping.py
+- tests/test_shadow_output_monitor.py
+- tests/test_online_output_learning.py
+
+Phase 2/3 likely changes:
+
+- app/weather/openweather_service.py
+- app/control/winter_energy_intelligence.py
+- app/control/seasonal_output_strategy.py
+- app/control/winter_runtime_diagnostics.py
+- app/control/coordinated_charger_output_priority.py
+- app/control/runtime_utility_hold.py
+- service/inverter_monitor.py
+- run.py
+- focused replay/runtime tests named by the approved phase plan
+
+Inspect-only unless a later plan expands scope:
+
+- app/api.py
+- app/control/easun_live_output_transport.py
+- app/control/easun_output_mapping.py
+- app/control/easun_output_actuator.py
+- app/control/dess_control_discovery.py
+- app/service/battery_charge_controller.py
+- app/service/solar_aware_controller.py
+- deployment manifests, secrets, migrations and hardware configuration.
+
+ROLLBACK AND FAILURE STRATEGY
+
+Phase 1/2 rollback is code-only: disable the shadow worker/observer and retain
+existing charger, relay and diagnostics paths. No schema or hardware state may
+be required. A future active phase must disable its operator gate, stop new
+commands, preserve unresolved intents, inspect read-only state and use only a
+separately approved manual recovery procedure; it must never auto-restore SBU
+after an uncertain result.
+
+VALIDATION CHECKLIST
+
+Future coder/reviewers must run and report actual results for:
+
+python3 -m compileall -q app/control app/ml app/service service tests
+python3 -m unittest discover -s tests -p 'test_*.py'
+scripts/check-project-memory.sh
+scripts/check-repo-safety.sh
+git diff --check
+
+Also required: focused replay/policy/sag/anti-flapping tests, static scans for
+ctrlDevice/Tuya writes in shadow phases, temporal-split checks, and explicit
+evidence that no real DESS or Tuya request occurred.
+
+NON-GOALS
+
+- No implementation code, production configuration, secrets, migrations,
+  deployment change, branch creation, commit, push or live commissioning.
+- No new battery-capacity/SOC estimator, invented chemistry model or
+  replacement of existing charger, relay or output-priority authorities.
+- No automatic SBU return, arbitrary voltage tuning or ML direct control.
+
+OUTPUT FORMAT
+
+This task delivers PLAN.txt only. The next gate is an independent
+reviews/PLAN_REVIEW.txt. No coder work may begin unless that review approves
+the exact phase boundary and file map.

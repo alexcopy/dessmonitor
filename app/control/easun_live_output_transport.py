@@ -56,7 +56,8 @@ class LiveDessTransport:
     """
 
     def __init__(self, api: object, *, enabled: bool = False,
-                 request: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
+                 request: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+                 clock: Callable[[], datetime] | None = None):
         if type(enabled) is not bool:
             raise TypeError("enabled must be bool")
         if not hasattr(api, "_do_api_request"):
@@ -64,8 +65,11 @@ class LiveDessTransport:
         self.api = api
         self.enabled = enabled
         self._request_override = request
+        # Receipt clock for readbacks; the real wall clock unless injected (tests).
+        self._clock = clock or _now
         self._advertised_priority_keys: frozenset[str] | None = None
         self._advertised_utility_key: str | None = None
+        self._advertised_sbu_key: str | None = None
 
     def _identity(self) -> dict[str, Any]:
         names = ("pn", "dev_code", "dev_addr", "sn")
@@ -122,7 +126,10 @@ class LiveDessTransport:
                         if isinstance(item, dict) and item.get("val") == "Utility"
                         and isinstance(item.get("key"), str)}
         self._advertised_utility_key = next(iter(utility_keys)) if len(utility_keys) == 1 else None
-        return CatalogueRead({"id": selected["id"], "item": list(selected["item"])}, _now())
+        sbu_keys = {item.get("key") for item in items if isinstance(item, dict)
+                    and item.get("val") == "SBU" and isinstance(item.get("key"), str)}
+        self._advertised_sbu_key = next(iter(sbu_keys)) if len(sbu_keys) == 1 else None
+        return CatalogueRead({"id": selected["id"], "item": list(selected["item"])}, self._clock())
 
     async def read_setting(self) -> SettingRead:
         response = await asyncio.to_thread(
@@ -130,7 +137,7 @@ class LiveDessTransport:
         data = response.get("dat")
         if not isinstance(data, dict) or data.get("id") != _PRIORITY_ID or not isinstance(data.get("val"), str):
             raise LiveTransportRefused("output-priority readback unavailable")
-        return SettingRead(data["val"], _now())
+        return SettingRead(data["val"], self._clock())
 
     async def read_charger_setting(self) -> ChargerSettingRead:
         response = await asyncio.to_thread(
@@ -140,7 +147,27 @@ class LiveDessTransport:
         if not isinstance(data, dict) or data.get("id") != "bat_charger_source_priority" \
                 or not isinstance(data.get("val"), str):
             raise LiveTransportRefused("charger-source readback unavailable")
-        return ChargerSettingRead(data["val"], _now())
+        return ChargerSettingRead(data["val"], self._clock())
+
+    async def read_control_value(self, field_id: str) -> SettingRead:
+        """Read-only readback of one control field (used to verify the grid-current setting)."""
+        if not isinstance(field_id, str) or not field_id:
+            raise LiveTransportRefused("field id required")
+        response = await asyncio.to_thread(
+            self._request, {"action": "queryDeviceCtrlValue", **self._common(), "id": field_id})
+        data = response.get("dat")
+        if not isinstance(data, dict) or data.get("id") != field_id or not isinstance(data.get("val"), str):
+            raise LiveTransportRefused("control readback unavailable")
+        return SettingRead(data["val"], self._clock())
+
+    async def read_control_catalogue(self, field_id: str) -> list[dict[str, Any]]:
+        """Read-only advertised key/value items for one control field."""
+        response = await asyncio.to_thread(self._request, {"action": "queryDeviceCtrlField", **self._common()})
+        fields = response.get("dat", {}).get("field") if isinstance(response.get("dat"), dict) else None
+        selected = next((item for item in fields or [] if isinstance(item, dict) and item.get("id") == field_id), None)
+        if selected is None or not isinstance(selected.get("item"), list):
+            raise LiveTransportRefused("control catalogue unavailable")
+        return [dict(item) for item in selected["item"] if isinstance(item, dict)]
 
     async def write_output_priority(self, key: str) -> None:
         if not isinstance(key, str) or not key:
@@ -148,11 +175,20 @@ class LiveDessTransport:
         if self._advertised_priority_keys is None or key not in self._advertised_priority_keys:
             raise LiveTransportRefused("priority key was not advertised")
         if key != self._advertised_utility_key:
-            raise LiveTransportRefused("only the advertised Utility key is writable")
+            raise LiveTransportRefused("only the advertised Utility key is writable on this path")
+        await self._write_advertised_priority(key)
+
+    async def _write_advertised_priority(self, key: str) -> None:
         common = self._common()
         common.pop("i18n", None)
         await asyncio.to_thread(self._request, {"action": "ctrlDevice", **common,
                                                 "id": _PRIORITY_ID, "val": key}, write=True)
+
+    async def write_sbu_priority(self) -> None:
+        """Write only the uniquely advertised SBU value on output priority."""
+        if self._advertised_sbu_key is None:
+            raise LiveTransportRefused("unique SBU key was not advertised")
+        await self._write_advertised_priority(self._advertised_sbu_key)
 
 
 __all__ = ["API_BASE", "CatalogueRead", "ChargerSettingRead", "LiveDessTransport",

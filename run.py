@@ -257,6 +257,7 @@ async def main() -> None:
     charge_ctrl = BatteryChargeController(dess_api)
     utility_hold_runtime = None
     utility_hold_pool = None
+    utility_recovery_status = "NOT_REQUESTED"
     if os.getenv("DESS_UTILITY_HOLD_ENABLED", "").lower() in ("1", "true", "yes", "on"):
         try:
             import asyncpg
@@ -273,6 +274,16 @@ async def main() -> None:
                                                               command_timeout=10)
                 utility_hold_runtime = RuntimeUtilityHold(
                     dess_api, PostgresJournal(utility_hold_pool), utility_auth)
+                from app.control.inverter_coordination_runtime import attach_utility_charge_gate
+                # Discretionary grid charging requires verified Utility first;
+                # emergency charging bypasses this callback.
+                attach_utility_charge_gate(charge_ctrl, utility_hold_runtime, state=shared_state)
+                restored_session, utility_recovery_status = await utility_hold_runtime.reconcile_seasonal_session()
+                if restored_session:
+                    # The controller still requires current DESS voltage and
+                    # charger observations before it can continue the session.
+                    charge_ctrl.state = "long_night_topup"
+                    charge_ctrl._reconciled = False
                 important_log.warning("[UTILITY_HOLD] enabled by explicit operator authorization")
         except Exception:
             important_log.exception("[UTILITY_HOLD] startup failed; charger control remains active")
@@ -300,41 +311,40 @@ async def main() -> None:
     telemetry_recorder = AdaptiveTelemetryRecorder(
         forecast_max_age_seconds=getattr(shadow_baseline, "forecast_max_age_seconds", 180.0 * 60.0),
     )
+    # Task 0088: year-round coordination loop. Without a commissioned
+    # inverter_coordination section it only reports; live SBU stays disabled.
+    from app.control.inverter_coordination_runtime import wire_inverter_coordination
+    try:
+        coordination_wiring = wire_inverter_coordination(
+            utility_runtime=utility_hold_runtime,
+            utility_authorization=getattr(getattr(utility_hold_runtime, "executor", None), "authorization", None),
+            config_path=DeviceInitializer._resolve_config_path(None), state=shared_state,
+            charge_controller=charge_ctrl)
+    except Exception:
+        important_log.exception("[COORDINATION_LOOP] wiring failed; loop disabled")
+        coordination_wiring = wire_inverter_coordination(
+            utility_runtime=None, utility_authorization=None, config_path=None, state=shared_state)
+    important_log.info("[COORDINATION_LOOP] commissioning=%s loop=%s",
+                       coordination_wiring.commissioning.reason,
+                       "attached" if coordination_wiring.loop is not None else "not attached")
     winter_diagnostics = WinterRuntimeDiagnostics(
         baseline=shadow_baseline,
         history_provider=lambda: tuple(shadow_monitor.history) if shadow_monitor is not None else (),
+        pv_context_provider=coordination_wiring.pv_context_provider,
+        forecast_provider=coordination_wiring.forecast_provider,
     )
-    _winter_error_logged_at: list[float] = []
-
-    def _observe_dess_response(dd, *, received_at, sun_times=None) -> None:
-        telemetry_recorder.observe(dd, received_at=received_at, sun_times=sun_times)
-        try:
-            winter_diagnostics.observe(
-                dd,
-                received_at=received_at,
-                sun_times=sun_times,
-                fingerprint=telemetry_recorder.latest_fingerprint,
-            )
-        except Exception:
-            # observe() already records failures; this only guards the monitor loop.
-            now_mono = __import__("time").monotonic()
-            if not _winter_error_logged_at or now_mono - _winter_error_logged_at[0] >= 300:
-                important_log.exception("[WINTER_DIAG] evaluation failed; monitoring continues")
-                _winter_error_logged_at[:] = [now_mono]
-
-    async def _observe_post_charge_coordination(dd, *, received_at, evaluated_at) -> None:
-        """Attach post-charge runtime status to the exact already-recorded response."""
-        if utility_hold_runtime is not None:
-            await utility_hold_runtime.tick(
-                winter_diagnostics, dd, received_at=received_at, evaluated_at=evaluated_at,
-                fingerprint=telemetry_recorder.latest_fingerprint or "",
-                policy_status=shared_state.get("charge_policy_status"),
-            )
-            return
-        winter_diagnostics.observe_coordination(
-            dd, received_at=received_at, evaluated_at=evaluated_at,
-            fingerprint=telemetry_recorder.latest_fingerprint,
-            policy_status=shared_state.get("charge_policy_status"))
+    winter_diagnostics.update_coordination_status(
+        seasonal_recovery_status=utility_recovery_status,
+        seasonal_utility_authorization="READY" if utility_hold_runtime is not None else "UNAVAILABLE",
+        sbu_return_status="BLOCKED",
+        sbu_return_reason="BATTERY_ELIGIBILITY_UNAVAILABLE",
+        sbu_executor_enabled=False,
+    )
+    from app.control.inverter_coordination_runtime import make_runtime_observers
+    _observe_dess_response, _observe_post_charge_coordination, _observe_pre_control = make_runtime_observers(
+        wiring=coordination_wiring, telemetry_recorder=telemetry_recorder,
+        winter_diagnostics=winter_diagnostics, utility_runtime=utility_hold_runtime,
+        state=shared_state, logger=important_log)
 
     inverter_mon = InverterMonitor(
         dess_api,
@@ -343,6 +353,7 @@ async def main() -> None:
         shadow_monitor=shadow_monitor,
         observation_observer=_observe_dess_response,
         post_charge_observer=_observe_post_charge_coordination,
+        pre_control_observer=_observe_pre_control,
     )
     inverter_task = asyncio.create_task(inverter_mon.run())
 
