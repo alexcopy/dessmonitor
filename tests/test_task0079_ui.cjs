@@ -129,6 +129,86 @@ test('missing winter block renders explicit unavailable state, never stale curre
     assert.deepEqual(dom.byId['winter-reasons'].children.map(li => li.textContent), ['WINTER_DIAGNOSTICS_UNAVAILABLE']);
 });
 
+function operatingStatusPayload(workingMode, coordination, status = 'ok') {
+    const winter = Object.assign({}, WINTER, {status, coordination});
+    const payload = controlState(winter);
+    payload.snapshot.inverter[0].working_mode = workingMode;
+    payload.snapshot.inverter[0].observed_at = new Date().toISOString();
+    return payload;
+}
+
+test('inverter hero shows physical working mode separately from verified setting readbacks', async () => {
+    const now = new Date().toISOString();
+    const coordination = {
+        loop_output_readback: 'Utility', loop_output_readback_at: now,
+        loop_charger_readback: 'solar_and_mains', loop_charger_readback_at: now,
+    };
+    const dom = await runDashboard(operatingStatusPayload('Line Mode', coordination));
+    const get = id => dom.byId[id];
+    assert.equal(get('inv-power-source').textContent, 'Mains');
+    assert.equal(get('inv-output-priority').textContent, 'Utility');
+    assert.equal(get('inv-charger-source').textContent, 'Solar + mains');
+    assert.match(get('inv-power-source-meta').textContent, /^Fresh · updated /);
+    assert.match(get('inv-output-priority-meta').textContent, /^Fresh · updated /);
+    assert.match(get('inv-charger-source-meta').textContent, /^Fresh · updated /);
+    assert.ok(get('inv-grid-sbu-warning').classList.contains('is-hidden'));
+    const template = read('app/web/templates/index.html');
+    const hero = template.slice(template.indexOf('<div class="dm-inverter-hero">'), template.indexOf('</div>\n\n        <div id="overload-banner"'));
+    assert.match(hero, /aria-label="Inverter operating status"/);
+    assert.match(hero, /id="inv-power-source"/);
+    assert.match(hero, /id="inv-output-priority"/);
+    assert.match(hero, /id="inv-charger-source"/);
+});
+
+test('SBU remains a setting readback and warning requires fresh verified Solar + mains readbacks', async () => {
+    const now = new Date().toISOString();
+    const coordination = {
+        loop_output_readback: 'SBU', loop_output_readback_at: now,
+        loop_charger_readback: 'solar_and_mains', loop_charger_readback_at: now,
+    };
+    const mains = await runDashboard(operatingStatusPayload('Line Mode', coordination));
+    assert.equal(mains.byId['inv-power-source'].textContent, 'Mains');
+    assert.equal(mains.byId['inv-output-priority'].textContent, 'SBU');
+    assert.ok(!mains.byId['inv-grid-sbu-warning'].classList.contains('is-hidden'));
+
+    const inverter = await runDashboard(operatingStatusPayload('Invert Mode', coordination));
+    assert.equal(inverter.byId['inv-power-source'].textContent, 'Inverter');
+    assert.equal(inverter.byId['inv-output-priority'].textContent, 'SBU');
+    assert.ok(!inverter.byId['inv-grid-sbu-warning'].classList.contains('is-hidden'));
+
+    const unverified = await runDashboard(operatingStatusPayload('Line Mode', {
+        loop_output_readback: 'UNVERIFIED', loop_output_readback_at: null,
+        loop_charger_readback: 'solar_and_mains', loop_charger_readback_at: now,
+    }));
+    assert.equal(unverified.byId['inv-output-priority'].textContent, 'Unknown');
+    assert.ok(unverified.byId['inv-grid-sbu-warning'].classList.contains('is-hidden'));
+});
+
+test('missing, stale and failed coordination data never becomes an assumed setting', async () => {
+    const old = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const stale = await runDashboard(operatingStatusPayload('Line Mode', {
+        loop_output_readback: 'Utility', loop_output_readback_at: old,
+        loop_charger_readback: 'solar_only', loop_charger_readback_at: old,
+    }));
+    assert.equal(stale.byId['inv-output-priority'].textContent, 'Stale');
+    assert.equal(stale.byId['inv-charger-source'].textContent, 'Stale');
+    assert.match(stale.byId['inv-output-priority-meta'].textContent, /^Stale · last read /);
+    assert.match(stale.byId['inv-charger-source-meta'].textContent, /^Stale · last read /);
+
+    const missing = await runDashboard(operatingStatusPayload('unrecognized mode', null));
+    assert.equal(missing.byId['inv-power-source'].textContent, 'Unknown');
+    assert.equal(missing.byId['inv-output-priority'].textContent, 'Unknown');
+    assert.equal(missing.byId['inv-charger-source'].textContent, 'Unknown');
+
+    const failed = await runDashboard(operatingStatusPayload('Line Mode', {
+        loop_output_readback: 'SBU', loop_output_readback_at: new Date().toISOString(),
+        loop_charger_readback: 'solar_and_mains', loop_charger_readback_at: new Date().toISOString(),
+    }, 'evaluation_failed'));
+    assert.equal(failed.byId['inv-output-priority'].textContent, 'Unknown');
+    assert.equal(failed.byId['inv-charger-source'].textContent, 'Unknown');
+    assert.ok(failed.byId['inv-grid-sbu-warning'].classList.contains('is-hidden'));
+});
+
 // Shape produced by WinterRuntimeDiagnostics after: success with 2 A charging,
 // a failed evaluation, and a newer DESS response (Task 0079 blocker 3).
 const WINTER_FAILED = Object.assign({}, WINTER, {

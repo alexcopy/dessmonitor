@@ -341,17 +341,19 @@ async def main() -> None:
         sbu_executor_enabled=False,
     )
     from app.control.inverter_coordination_runtime import make_runtime_observers
-    _observe_dess_response, _observe_post_charge_coordination, _observe_pre_control = make_runtime_observers(
+    (_observe_dess_response, _observe_post_charge_coordination, _observe_pre_control,
+     _observe_dess_request_failures) = make_runtime_observers(
         wiring=coordination_wiring, telemetry_recorder=telemetry_recorder,
         winter_diagnostics=winter_diagnostics, utility_runtime=utility_hold_runtime,
         state=shared_state, logger=important_log)
 
     inverter_mon = InverterMonitor(
         dess_api,
-        poll_sec=60,
+        poll_sec=300,
         charge_controller=charge_ctrl,
         shadow_monitor=shadow_monitor,
         observation_observer=_observe_dess_response,
+        request_failure_observer=_observe_dess_request_failures,
         post_charge_observer=_observe_post_charge_coordination,
         pre_control_observer=_observe_pre_control,
     )

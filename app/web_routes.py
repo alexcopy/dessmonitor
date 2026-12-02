@@ -1376,7 +1376,9 @@ def _check_auth(request: Request) -> tuple[bool, str | None]:
     return validate_session(session)
 
 
-_TELEMETRY_EVENT_KINDS = ("mode_transition", "significant_payload_change", "checkpoint")
+_TELEMETRY_EVENT_KINDS = ("mode_transition", "significant_payload_change", "checkpoint", "telemetry_interruption",
+                          "telemetry_recovery", "dess_api_request_failure", "database_persistence_failure",
+                          "repeated_payload")
 _TELEMETRY_VALUE_KEYS = ("pv_power_w", "battery_voltage", "battery_current_chg", "battery_current_dis",
                          "output_power_w", "ac_output_load_pct", "ac_input_voltage")
 
@@ -1403,9 +1405,31 @@ def _telemetry_event_view(row: Any) -> dict[str, Any] | None:
     def _num(value: Any) -> float | None:
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
+    def _int(value: Any) -> int | None:
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+    allowed_causes = {"DESS_API_REQUEST_FAILURE", "DATABASE_PERSISTENCE_FAILURE"}
+    cause_evidence = metadata.get("cause_evidence")
+    cause_evidence = [item for item in cause_evidence
+                      if isinstance(item, str) and item in allowed_causes] if isinstance(cause_evidence, list) else []
+    cause = metadata.get("cause")
+    if kind in ("telemetry_interruption", "telemetry_recovery"):
+        cause = cause if cause_evidence and isinstance(cause, str) else "Cause unknown"
+    error_type = metadata.get("error_type")
+    error_type = error_type if isinstance(error_type, str) and error_type.isidentifier() else None
+    error_code = metadata.get("error_code")
+    error_code = error_code if isinstance(error_code, int) and not isinstance(error_code, bool) else None
+    boundary_source = metadata.get("boundary_source")
+    boundary_source = boundary_source if boundary_source in (
+        "three_failed_dess_polls", "persisted_observation_timestamps", "consecutive_dess_receipts",
+        "successful_dess_response") else None
+    condition = metadata.get("condition")
+    condition = condition if condition == "repeated_identical_payload_not_an_outage" else None
+
     stored = row["time"]
     return {
         "event_kind": kind,
+        "event_time": _text(metadata.get("event_at")) or _text(metadata.get("receipt_at")),
         "from_mode": _text(row["from_mode"]) if kind == "mode_transition" else None,
         "to_mode": _text(row["to_mode"]),
         "changed_fields": [str(name)[:40] for name in changed[:12]],
@@ -1418,6 +1442,22 @@ def _telemetry_event_view(row: Any) -> dict[str, Any] | None:
         "payload_changed_since_last_checkpoint": metadata.get("payload_changed_since_last_checkpoint")
         if isinstance(metadata.get("payload_changed_since_last_checkpoint"), bool) else None,
         "payload_fingerprint": _text(metadata.get("payload_fingerprint")),
+        "incident_id": _text(metadata.get("incident_id")),
+        "gap_start_at": _text(metadata.get("gap_start_at")),
+        "gap_end_at": _text(metadata.get("gap_end_at")),
+        "first_missing_at": _text(metadata.get("first_missing_at")),
+        "detected_at": _text(metadata.get("detected_at")),
+        "duration_seconds": _num(metadata.get("duration_seconds")),
+        "threshold_seconds": _num(metadata.get("threshold_seconds")),
+        "cause": _text(cause),
+        "cause_evidence": cause_evidence,
+        "boundary_source": boundary_source,
+        "error_type": _text(error_type),
+        "error_code": error_code,
+        "telemetry_available": metadata.get("telemetry_available")
+        if isinstance(metadata.get("telemetry_available"), bool) else None,
+        "repeat_count": _int(metadata.get("repeat_count")),
+        "condition": condition,
         "verified_observation": False,
     }
 

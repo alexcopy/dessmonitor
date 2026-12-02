@@ -99,6 +99,7 @@ class FakeDess(DessAPI):
         api.clock = clock
         api.output, api.charger = "Utility", "Solar only"
         api.voltage, api.load, api.pv, api.charge_a = 26.2, 600.0, 900.0, 0.0
+        api.timestamp_override, api.working_mode_override = None, None
         api.writes, api.fail_reads, api.fail_write, api.ignore_output_write = [], set(), False, False
         api.grid = True              # AC input present (test parameter)
         api.fail_write_fields, api.on_locked_read, api.on_write = set(), None, None
@@ -148,9 +149,11 @@ class FakeDess(DessAPI):
 
     def _telemetry(self):
         line = self.output != "SBU" or self.charger == "Solar and mains"
-        stamp = (self.clock() - timedelta(seconds=20)).strftime("%Y-%m-%d %H:%M:%S")
+        stamp = (self.timestamp_override or
+                 (self.clock() - timedelta(seconds=20)).strftime("%Y-%m-%d %H:%M:%S"))
         values = {
-            "Timestamp": stamp, "Working State": "Line Mode" if line else "Invert Mode",
+            "Timestamp": stamp, "Working State": self.working_mode_override or
+                ("Line Mode" if line else "Invert Mode"),
             "Battery Voltage": self.voltage, "Battery Charging Current": self.charge_a if line else 0.0,
             "Battery Discharge Current": 0.0 if line else round(self.load / self.voltage, 1),
             "PV Total Power": self.pv, "Output Active Power": self.load,
@@ -325,7 +328,7 @@ class Rig:
             baseline=TEST_BASELINE, history_provider=lambda: tuple(self.shadow.history),
             pv_context_provider=self.wiring.pv_context_provider, forecast_provider=self.wiring.forecast_provider)
         self.diagnostics.clock = self.clock
-        observe, post_charge, pre_control = make_runtime_observers(
+        observe, post_charge, pre_control, _request_failures = make_runtime_observers(
             wiring=self.wiring, telemetry_recorder=recorder, winter_diagnostics=self.diagnostics,
             utility_runtime=self.runtime, state=self.state, logger=logging.getLogger("rig"))
         with patch("service.inverter_monitor.InverterLogger", lambda: SimpleNamespace(log=lambda _dd: None)):
@@ -384,7 +387,8 @@ def run_morning(rig, *, until):
         morning_profile(rig)
         rig.cycle()
         if rig.api.output == "SBU":
-            return True
+            rig.trial_start_assessment = rig.loop.last_status.assessment
+            return rig.status.get("loop_phase") == "TRIAL_WRITE_PENDING"
     return False
 
 
@@ -404,11 +408,14 @@ def override_row_from_another_process(rig, active=True):
 
 
 def warm_to_trial(rig, max_cycles=90):
-    """Run verified daylight cycles until the loop leaves Utility or the limit."""
+    """Run cycles through the first genuinely fresh observation after SBU readback."""
     for _ in range(max_cycles):
         rig.cycle()
         if rig.api.output == "SBU":
-            return True
+            rig.trial_start_assessment = rig.loop.last_status.assessment
+            if rig.status.get("loop_phase") != "SBU_ACTIVE":
+                rig.cycle()
+            return rig.status.get("loop_phase") == "SBU_ACTIVE"
     return False
 
 
@@ -452,15 +459,17 @@ class FullYearRoundCycle(unittest.TestCase):
         # Continuous night -> morning (no clock jump), ~5 h of history only.
         self.assertTrue(run_morning(rig, until=night.replace(hour=10)), rig.status)
         self.assertLess(rig.clock(), night.replace(hour=9, minute=30))
-        status = rig.status
-        self.assertIn("QUALIFIED_STANDARD_WINDOW", status["loop_trial_qualification"])
+        pending = rig.status
+        self.assertIn("QUALIFIED_STANDARD_WINDOW", rig.trial_start_assessment.reasons)
+        self.assertEqual(pending["loop_command_status"], "VERIFIED")
+        self.assertEqual(pending["loop_phase"], "TRIAL_WRITE_PENDING")
+        self.assertEqual(pending["loop_trial_clearance"], "CLEAR")
+        status = rig.cycle()  # next fresh DESS measurement confirms physical mode
+        self.assertEqual(status["loop_phase"], "SBU_ACTIVE")
         self.assertEqual(rig.api.output_writes(), ["2"])            # exactly one SBU write
         self.assertEqual(rig.api.charger_writes(), ["1", "2"])      # charger untouched by the loop
-        self.assertEqual(status["loop_phase"], "SBU_ACTIVE")
-        self.assertEqual(status["loop_command_status"], "VERIFIED")
         self.assertFalse(status["loop_physical_mode_proven"])
         self.assertFalse(status["loop_reserve_verified"])
-        self.assertEqual(status["loop_trial_clearance"], "CLEAR")
         # Battery sag in SBU: protective Utility, Solar only retained, lockout.
         rig.api.voltage = 24.1
         status = rig.cycle()
@@ -505,8 +514,9 @@ class MorningReturn(unittest.TestCase):
         # follows one 30-minute qualification window, not eight hours.
         self.assertLessEqual(restarted.clock(), night.replace(hour=8, minute=58))
         self.assertEqual(restarted.api.output_writes(), ["2"])
-        status = restarted.status
-        self.assertIn("QUALIFIED_STANDARD_WINDOW", status["loop_trial_qualification"])
+        self.assertIn("QUALIFIED_STANDARD_WINDOW", restarted.trial_start_assessment.reasons)
+        status = restarted.cycle()  # independently confirm the first fresh post-write mode sample
+        self.assertEqual(status["loop_phase"], "SBU_ACTIVE")
         # The base policy still lacked its long history when SBU was cleared.
         decision = restarted.diagnostics.last_coordination_decision
         self.assertIn("INSUFFICIENT_HISTORY", [r.value for r in decision.interlock.base_reason_codes])
@@ -520,7 +530,7 @@ class MorningReturn(unittest.TestCase):
         jump = rig.clock()
         self.assertTrue(warm_to_trial(rig, 40))
         self.assertLess(rig.clock() - jump, timedelta(minutes=12))
-        self.assertIn("QUALIFIED_ACCELERATED_HIGH_VOLTAGE", rig.status["loop_trial_qualification"])
+        self.assertIn("QUALIFIED_ACCELERATED_HIGH_VOLTAGE", rig.trial_start_assessment.reasons)
 
     def test_without_observed_line_dwell_unknown_battery_risk_denies(self):
         rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
@@ -692,6 +702,7 @@ class TelemetryGapVersusRestart(unittest.TestCase):
 class PersistentStateObservations(unittest.TestCase):
     def test_periodic_every_five_minutes_and_every_cycle_during_trial(self):
         rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
+        self.assertEqual(rig.monitor.interval, 300)  # real DESS request cadence
         rig.daylight(voltage=26.5)          # below trial start: steady Utility, no trial
         rig.cycle(16)
         periodic = rig.journal.state_rows("PERIODIC")
@@ -706,7 +717,7 @@ class PersistentStateObservations(unittest.TestCase):
         self.assertTrue(warm_to_trial(trial))
         before = len(trial.journal.state_rows("TRIAL_MONITOR"))
         trial.cycle(3)
-        self.assertEqual(len(trial.journal.state_rows("TRIAL_MONITOR")) - before, 3)   # every 60 s in SBU
+        self.assertEqual(len(trial.journal.state_rows("TRIAL_MONITOR")) - before, 3)   # each active DESS observation
 
     def test_controller_uses_persisted_observation_never_the_requested_command(self):
         rig = Rig(datetime(2026, 12, 10, 3, tzinfo=UTC))
@@ -801,13 +812,97 @@ class PersistentStateObservations(unittest.TestCase):
         self.assertEqual((pre["output_priority"], pre["charger_source"]), ("Utility", "solar_only"))
         self.assertEqual(post["output_priority"], "SBU")
         self.assertEqual(post["change_origin"], "EXPECTED_COMMAND")
-        self.assertEqual(post["command_id"], status["loop_command_id"])
-        self.assertIn("POST_WRITE_OBSERVATION_CONFIRMED", status["loop_reasons"])
+        self.assertEqual(post["command_id"], rig.loop._state.trial_command_id)
+        self.assertIsNotNone(post["command_id"])
+        self.assertIn("SBU_SETTING_VERIFIED", status["loop_reasons"])
+        self.assertEqual(status["loop_phase"], "SBU_ACTIVE")
         rig.api.voltage = 24.0
         status = rig.cycle()
         post = rig.journal.state_rows("POST_WRITE")[-1]
         self.assertEqual((post["output_priority"], post["charger_source"]), ("Utility", "solar_only"))
         self.assertIn("POST_WRITE_OBSERVATION_CONFIRMED", status["loop_reasons"])
+
+    def test_sbu_setting_readback_waits_for_a_new_physical_measurement(self):
+        rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
+        rig.daylight()
+        for _ in range(90):
+            status = rig.cycle()
+            if rig.api.output == "SBU":
+                break
+        self.assertEqual(rig.api.output_writes(), ["2"])
+        self.assertEqual(status["loop_phase"], "TRIAL_WRITE_PENDING")
+        self.assertTrue(rig.loop._state.trial_setting_confirmed)  # verified setting only
+        self.assertFalse(rig.loop._state.trial_invert_observed)
+
+        # DESS returns the same measurement timestamp with a changed voltage.
+        # It cannot confirm mode or turn cached values into a sag observation.
+        rig.api.timestamp_override = rig.loop._state.trial_last_measurement_at.strftime("%Y-%m-%d %H:%M:%S")
+        rig.api.voltage = 24.0
+        status = rig.cycle()
+        self.assertEqual(status["loop_phase"], "TRIAL_MEASUREMENT_UNKNOWN")
+        self.assertIn("NO_SAG_INFERENCE", status["loop_reasons"])
+        self.assertEqual(rig.api.output_writes(), ["2"])
+        self.assertEqual(status["loop_failure_count"], 0)
+
+        rig.api.timestamp_override = None
+        rig.api.voltage = 27.1
+        status = rig.cycle()
+        self.assertEqual(status["loop_phase"], "SBU_ACTIVE")
+        self.assertTrue(rig.loop._state.trial_invert_observed)
+
+    def test_setting_readback_without_observed_invert_expires_as_unknown(self):
+        rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
+        rig.daylight()
+        rig.api.working_mode_override = "Line Mode"
+        for _ in range(90):
+            status = rig.cycle()
+            if rig.api.output == "SBU":
+                break
+        self.assertEqual(status["loop_phase"], "TRIAL_WRITE_PENDING")
+        status = rig.cycle()
+        self.assertEqual(status["loop_phase"], "TRIAL_SETTING_CONFIRMED")
+        self.assertFalse(rig.loop._state.trial_invert_observed)
+        rig.clock.advance(TEST_LIMITS["trial_max_duration_seconds"])
+        status = rig.cycle()
+        self.assertEqual(rig.api.output_writes(), ["2", "0"])
+        self.assertIn("TRIAL_DURATION_EXPIRED_TELEMETRY_UNKNOWN", status["loop_reasons"])
+        self.assertEqual(status["loop_failure_count"], 0)
+
+    def test_fresh_line_return_with_sag_fails_trial_and_lockout_survives_restart(self):
+        rig = _trial_running()
+        rig.api.working_mode_override = "Line Mode"
+        rig.api.voltage = 24.0
+        status = rig.cycle()
+        self.assertEqual(status["loop_phase"], "LOCKOUT")
+        self.assertEqual(status["loop_transition_reason"], "SBU_TRIAL_FAILED_LINE_RETURN_WITH_SAG")
+        self.assertEqual(status["loop_failure_count"], 1)
+        self.assertEqual(rig.api.output_writes(), ["2", "0"])
+        self.assertEqual(rig.api.charger, "Solar only")
+        lockout_until = status["loop_lockout_until"]
+        latest = [json.loads(row[3]) for row in rig.journal.runtime if row[2] == "LOOP_STATE"][-1]
+        self.assertEqual(latest["transition_reason"], "SBU_TRIAL_FAILED_LINE_RETURN_WITH_SAG")
+
+        restarted = Rig(rig.clock(), journal=rig.journal)
+        restarted.api.output, restarted.api.charger = rig.api.output, rig.api.charger
+        restarted.api.working_mode_override = "Line Mode"
+        restarted.daylight()
+        status = restarted.cycle()
+        self.assertEqual(status["loop_phase"], "LOCKOUT")
+        self.assertEqual(status["loop_lockout_until"], lockout_until)
+        self.assertEqual(status["loop_failure_count"], 1)
+        self.assertEqual(restarted.api.output_writes(), [])
+
+    def test_external_phone_app_utility_change_with_fresh_line_sag_is_recorded(self):
+        rig = _trial_running()
+        rig.api.output = "Utility"  # external phone-app change, no command journal intent
+        rig.api.working_mode_override = "Line Mode"
+        rig.api.voltage = 24.0
+        status = rig.cycle()
+        self.assertEqual(status["loop_phase"], "LOCKOUT")
+        self.assertEqual(status["loop_transition_reason"], "SBU_TRIAL_FAILED_LINE_RETURN_WITH_SAG")
+        self.assertEqual(status["loop_failure_count"], 1)
+        self.assertEqual(rig.api.output_writes(), ["2"])  # Utility was already verified
+        self.assertEqual(rig.api.charger, "Solar only")
 
     def test_failed_command_is_recorded_and_never_treated_as_state(self):
         rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
@@ -1033,9 +1128,9 @@ class FailureInjection(unittest.TestCase):
         restarted.daylight()
         status = restarted.cycle()
         self.assertEqual(restarted.api.output_writes(), ["0"])
-        self.assertIn("TRIAL_DURATION_COMPLETE", status["loop_reasons"])
+        self.assertIn("TRIAL_DURATION_EXPIRED_TELEMETRY_UNKNOWN", status["loop_reasons"])
 
-    def test_operator_reconciliation_confirms_an_unconfirmed_trial(self):
+    def test_verified_setting_readback_waits_for_measurement_after_post_write_observation_failure(self):
         rig = Rig(datetime(2026, 12, 10, 9, tzinfo=UTC))
         rig.daylight()
         rig.api.on_write = lambda field, value: (field == PRIORITY and value == "2"
@@ -1044,13 +1139,9 @@ class FailureInjection(unittest.TestCase):
             status = rig.cycle()
             if rig.api.output_writes():
                 break
-        self.assertEqual(status["loop_phase"], "TRIAL_UNCONFIRMED")        # post-write observation failed
+        self.assertEqual(status["loop_phase"], "TRIAL_WRITE_PENDING")
+        self.assertTrue(rig.loop._state.trial_setting_confirmed)             # command readback was verified
         rig.journal.observation_fails = False
-        from app.control.inverter_state_observations import operator_reconcile_trial
-        ok, reason = asyncio.run(operator_reconcile_trial(
-            rig.journal, rig.runtime.transport, rig.auth.device_identity_digest,
-            command_id=rig.loop._state.trial_command_id, note="display shows SBU"))
-        self.assertTrue(ok, reason)
         self.assertEqual(rig.cycle()["loop_phase"], "SBU_ACTIVE")
 
     def test_store_failure_mid_trial_keeps_identity_and_alerts(self):
@@ -1391,9 +1482,10 @@ class SafetyPaths(unittest.TestCase):
         self.assertEqual(rig.api.control_writes(), [])
 
 
-def observation(now, voltage, *, received_age=10.0, discharge=10.0):
+def observation(now, voltage, *, received_age=10.0, measured_age=10.0, discharge=10.0):
     return LoopObservation(
-        now=now, received_at=now - timedelta(seconds=received_age), measured_at=None,
+        now=now, received_at=now - timedelta(seconds=received_age),
+        measured_at=now - timedelta(seconds=measured_age) if measured_age is not None else None,
         battery_voltage=voltage, discharge_current_a=discharge, load_w=500.0, pv_w=100.0,
         working_mode="Invert Mode", charger=ChargerObservation(), output=SettingObservation())
 
@@ -1416,12 +1508,17 @@ class PureEvaluators(unittest.TestCase):
         recovered = evaluate_battery_sag(observation(later, 25.3), self.limits, first.violation_since)
         self.assertIsNone(recovered.violation_since)
 
-    def test_severe_sag_and_telemetry_loss_trigger_immediately(self):
+    def test_severe_sag_requires_fresh_measurement_and_telemetry_loss_is_unknown(self):
         self.assertEqual(evaluate_battery_sag(observation(self.now, 24.2), self.limits, None).trigger, "SEVERE_SAG")
-        self.assertEqual(evaluate_battery_sag(observation(self.now, 26.0, received_age=400), self.limits, None).trigger,
-                         "TELEMETRY_LOST")
-        self.assertEqual(evaluate_battery_sag(observation(self.now, None), self.limits, None).trigger,
-                         "TELEMETRY_INCOMPLETE")
+        stale = evaluate_battery_sag(observation(self.now, 24.0, received_age=400), self.limits, None)
+        self.assertIsNone(stale.trigger)
+        self.assertEqual(stale.reasons, ("TELEMETRY_OBSERVATION_UNKNOWN",))
+        missing = evaluate_battery_sag(observation(self.now, 24.0, measured_age=None), self.limits, None)
+        self.assertIsNone(missing.trigger)
+        self.assertEqual(missing.reasons, ("TELEMETRY_OBSERVATION_UNKNOWN",))
+        incomplete = evaluate_battery_sag(observation(self.now, None), self.limits, None)
+        self.assertIsNone(incomplete.trigger)
+        self.assertEqual(incomplete.reasons, ("TELEMETRY_OBSERVATION_INCOMPLETE",))
 
     def test_limits_are_never_defaulted(self):
         with self.assertRaises(TypeError):

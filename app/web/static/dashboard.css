@@ -407,6 +407,56 @@ html, body { font-size: 15px; }
   color: var(--text-dim);
 }
 
+.dm-inverter-operating-status {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+
+.dm-inverter-status-field {
+  min-width: 0;
+  padding: 0 1rem;
+  border-left: 1px solid var(--border);
+}
+
+.dm-inverter-status-field:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.dm-inverter-status-label {
+  color: var(--text-dim);
+  font: 0.65rem var(--mono);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.dm-inverter-status-value {
+  margin-top: 0.25rem;
+  color: var(--text);
+  font: 600 0.95rem var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.dm-inverter-status-meta {
+  margin-top: 0.2rem;
+  color: var(--text-dim);
+  font: 0.65rem var(--mono);
+}
+
+.dm-inverter-status-warning {
+  grid-column: 1 / -1;
+  margin-top: 0.8rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  border-radius: 6px;
+  background: rgba(245, 166, 35, 0.1);
+  color: var(--amber);
+  font-size: 0.75rem;
+}
+
 /* pulse dot */
 .dm-pulse {
   width: 10px;
@@ -1052,6 +1102,8 @@ html, body { font-size: 15px; }
   .dm-nav-links        { display: none; }
   .dm-stats-strip      { grid-template-columns: 1fr 1fr; }
   .dm-summary-row      { grid-template-columns: 1fr; }
+  .dm-inverter-operating-status { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 0.9rem; }
+  .dm-inverter-status-field:nth-child(3) { padding-left: 0; border-left: 0; }
 }
 
 /* observed_power_w states */

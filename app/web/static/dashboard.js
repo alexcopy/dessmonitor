@@ -60,6 +60,13 @@
         dom.dashboardContent = document.getElementById("dashboard-content");
         dom.sourceIndicator = document.getElementById("source-indicator");
         dom.invFreshness = document.getElementById("inv-freshness");
+        dom.invPowerSource = document.getElementById("inv-power-source");
+        dom.invPowerSourceMeta = document.getElementById("inv-power-source-meta");
+        dom.invOutputPriority = document.getElementById("inv-output-priority");
+        dom.invOutputPriorityMeta = document.getElementById("inv-output-priority-meta");
+        dom.invChargerSource = document.getElementById("inv-charger-source");
+        dom.invChargerSourceMeta = document.getElementById("inv-charger-source-meta");
+        dom.invGridSbuWarning = document.getElementById("inv-grid-sbu-warning");
         dom.dsPvPower = document.getElementById("ds-pv-power");
         dom.dsPvStatus = document.getElementById("ds-pv-status");
         dom.dsBatteryVoltage = document.getElementById("ds-battery-voltage");
@@ -332,6 +339,54 @@
         if (dom.invFreshness) {
             dom.invFreshness.textContent = labels[state] || "unavailable";
             dom.invFreshness.className = classes[state] || "dm-badge";
+        }
+    }
+
+    function inverterReadbackState(value, verified, observedAt) {
+        if (!verified || !value || !observedAt) { return {value: "Unknown", meta: "Unverified · update unavailable", fresh: false}; }
+        var stamp = new Date(observedAt).getTime();
+        var age = (Date.now() - stamp) / 1000;
+        if (!isFinite(stamp) || age < 0) { return {value: "Unknown", meta: "Unverified · update unavailable", fresh: false}; }
+        var updated = new Date(stamp).toLocaleTimeString("en-GB", {timeZone: "Europe/London"});
+        if (age > 150) { return {value: "Stale", meta: "Stale · last read " + updated, fresh: false}; }
+        return {value: value, meta: "Fresh · updated " + updated, fresh: true};
+    }
+
+    function renderInverterOperatingStatus(snapshot) {
+        var inverter = snapshot && Array.isArray(snapshot.inverter) ? snapshot.inverter[0] : null;
+        var winter = snapshot && snapshot.winter_diagnostics;
+        var coordination = winter && winter.status === "ok" && winter.coordination
+            && typeof winter.coordination === "object" ? winter.coordination : null;
+        var mode = inverter && inverter.working_mode;
+        var source = mode === "Line Mode" ? "Mains"
+            : mode === "Invert Mode" || mode === "Battery Mode" || mode === "PV Mode" ? "Inverter" : "Unknown";
+        var sourceAt = inverter && (inverter.observed_at || inverter.received_at);
+        var sourceFresh = inverterReadbackState(source, source !== "Unknown", sourceAt);
+        var outputRaw = coordination && (coordination.loop_output_readback || coordination.reported_output_priority);
+        var outputVerified = coordination && (coordination.loop_output_readback
+            ? outputRaw !== "UNVERIFIED" && !!coordination.loop_output_readback_at
+            : coordination.output_priority_quality === "verified_readback" && !!coordination.received_at);
+        var outputAt = coordination && (coordination.loop_output_readback_at || coordination.received_at);
+        var outputLabel = outputRaw === "Utility" ? "Utility" : outputRaw === "SBU" ? "SBU" : null;
+        var output = inverterReadbackState(outputLabel, !!outputVerified && !!outputLabel, outputAt);
+        var chargerRaw = coordination && (coordination.loop_charger_readback || coordination.charger_state);
+        var chargerVerified = coordination && (coordination.loop_charger_readback
+            ? chargerRaw !== "UNVERIFIED" && !!coordination.loop_charger_readback_at
+            : coordination.charger_provenance === "DEVICE_READBACK" && !!coordination.received_at);
+        var chargerAt = coordination && (coordination.loop_charger_readback_at || coordination.received_at);
+        var chargerLabel = chargerRaw === "solar_only" ? "Solar only"
+            : chargerRaw === "solar_and_mains" || chargerRaw === "solar_and_utility" ? "Solar + mains" : null;
+        var charger = inverterReadbackState(chargerLabel, !!chargerVerified && !!chargerLabel, chargerAt);
+
+        if (dom.invPowerSource) dom.invPowerSource.textContent = sourceFresh.fresh ? source : sourceFresh.value;
+        if (dom.invPowerSourceMeta) dom.invPowerSourceMeta.textContent = sourceFresh.meta;
+        if (dom.invOutputPriority) dom.invOutputPriority.textContent = output.value;
+        if (dom.invOutputPriorityMeta) dom.invOutputPriorityMeta.textContent = output.meta;
+        if (dom.invChargerSource) dom.invChargerSource.textContent = charger.value;
+        if (dom.invChargerSourceMeta) dom.invChargerSourceMeta.textContent = charger.meta;
+        if (dom.invGridSbuWarning) {
+            var conflict = output.fresh && charger.fresh && outputLabel === "SBU" && chargerLabel === "Solar + mains";
+            dom.invGridSbuWarning.classList.toggle("is-hidden", !conflict);
         }
     }
 
@@ -1162,6 +1217,7 @@
         /* Source indicator and operator summary */
         renderSourceIndicator(snapshot);
         renderInverterFreshness(snapshot);
+        renderInverterOperatingStatus(snapshot);
         renderOperatorSummary(snapshot);
 
         /* Startup reset */

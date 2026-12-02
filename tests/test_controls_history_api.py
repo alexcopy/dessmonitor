@@ -175,6 +175,20 @@ class ChargeHistoryApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DwellContinuityTests(unittest.TestCase):
+    def test_display_gap_threshold_matches_three_expected_polls(self):
+        self.assertEqual(web_routes.OBSERVED_TELEMETRY_GAP_SECONDS, 900)
+        rows = [observation(AS_OF, "Line Mode"),
+                observation(AS_OF + timedelta(minutes=5), "Invert Mode"),
+                observation(AS_OF + timedelta(minutes=20), "Line Mode"),
+                observation(AS_OF + timedelta(minutes=25), "Invert Mode")]
+        events = build_observed_output_transitions(rows)
+        self.assertEqual(events[0]["observed_dwell"], 900.0)  # exactly 15 minutes is routine checkpoint spacing
+        gap_rows = [observation(AS_OF, "Line Mode"),
+                    observation(AS_OF + timedelta(minutes=5), "Invert Mode"),
+                    observation(AS_OF + timedelta(minutes=21), "Line Mode"),
+                    observation(AS_OF + timedelta(minutes=26), "Invert Mode")]
+        self.assertIsNone(build_observed_output_transitions(gap_rows)[0]["observed_dwell"])
+
     def test_unknown_middle_breaks_dwell_without_removing_real_transitions(self):
         for missing in (None, '', 'Unknown', '—', '   ', 123):
             with self.subTest(missing=missing):

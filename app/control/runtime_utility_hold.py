@@ -117,7 +117,9 @@ class RuntimeUtilityHold:
                 data=data, charger_value=charger_value, output_value=output_value,
                 received_at=received_at or self.clock(), measured_at=verified_measurement_time(data),
                 desired_charger=(policy_status.get("desired_charger_mode") if isinstance(policy_status, dict) else None),
-                trial_active=phase in ("SBU_ACTIVE", "FALLBACK_PENDING"))
+                trial_active=phase in ("SBU_ACTIVE", "TRIAL_SETTING_CONFIRMED", "TRIAL_WRITE_PENDING",
+                                       "TRIAL_UNCONFIRMED", "FALLBACK_PENDING"),
+                source_received_at=received_at)
             self._cycle_external_changes = tuple(dict.fromkeys(self._pre_control_external + result.external_changes))
         except asyncio.CancelledError:
             raise
@@ -411,8 +413,12 @@ class RuntimeUtilityHold:
         policy = policy_status if isinstance(policy_status, dict) else {}
         manual = self._manual_override_active()
         decision = getattr(diagnostics, "last_coordination_decision", None)
+        measured_at = verified_measurement_time(data)
+        observer = self.state_observer
+        if observer is not None and observer.current_measurement_fresh is not True:
+            measured_at = None
         obs = LoopObservation(
-            now=self.clock(), received_at=received_at, measured_at=verified_measurement_time(data),
+            now=self.clock(), received_at=received_at, measured_at=measured_at,
             battery_voltage=getattr(data, "battery_voltage", None),
             discharge_current_a=getattr(data, "battery_discharging_current", None),
             load_w=getattr(data, "output_power", None), pv_w=getattr(data, "pv_total_power", None),

@@ -654,13 +654,17 @@ class SagAssessment:
 
 def evaluate_battery_sag(obs: LoopObservation, limits: CoordinationLimits,
                          violation_since: datetime | None) -> SagAssessment:
-    """Protective evaluation on receipt-fresh data (protective direction only)."""
+    """Evaluate sag only from a fresh measured sample, never a cached receipt."""
     now = _utc(obs.now)
     if now is None or not _fresh(obs.received_at, now, limits.telemetry_max_age_seconds):
-        return SagAssessment("TELEMETRY_LOST", violation_since, ("TELEMETRY_NOT_RECEIPT_FRESH",))
+        return SagAssessment(None, violation_since, ("TELEMETRY_OBSERVATION_UNKNOWN",))
+    measured = _utc(obs.measured_at)
+    if measured is None or not _fresh(measured, now, limits.telemetry_max_age_seconds):
+        return SagAssessment(None, violation_since, ("TELEMETRY_OBSERVATION_UNKNOWN",))
     voltage = _number(obs.battery_voltage)
-    if voltage is None:
-        return SagAssessment("TELEMETRY_INCOMPLETE", violation_since, ("BATTERY_VOLTAGE_MISSING",))
+    load = _number(obs.load_w)
+    if voltage is None or load is None:
+        return SagAssessment(None, violation_since, ("TELEMETRY_OBSERVATION_INCOMPLETE",))
     if voltage <= limits.severe_sag_voltage_v:
         return SagAssessment("SEVERE_SAG", violation_since or now, ("SEVERE_SAG_FIRST_SAMPLE",))
     discharge = _number(obs.discharge_current_a)
@@ -855,6 +859,8 @@ class LoopPhase(str, Enum):
     SOLAR_ONLY_SETTLING = "SOLAR_ONLY_SETTLING"
     SBU_RETURN_BLOCKED = "SBU_RETURN_BLOCKED"
     SBU_ACTIVE = "SBU_ACTIVE"
+    TRIAL_SETTING_CONFIRMED = "TRIAL_SETTING_CONFIRMED"
+    TRIAL_MEASUREMENT_UNKNOWN = "TRIAL_MEASUREMENT_UNKNOWN"
     EXTERNAL_SBU_OBSERVED = "EXTERNAL_SBU_OBSERVED"
     FALLBACK_PENDING = "FALLBACK_PENDING"
     TRIAL_WRITE_PENDING = "TRIAL_WRITE_PENDING"
@@ -882,6 +888,9 @@ class LoopDurableState:
     # verified exit. A recovered SBU readback stays bounded by this deadline.
     trial_command_id: str | None = None
     trial_deadline: datetime | None = None
+    trial_setting_confirmed: bool = False
+    trial_last_measurement_at: datetime | None = None
+    trial_invert_observed: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         data = asdict(self)
@@ -903,13 +912,17 @@ class LoopDurableState:
         try:
             phase = LoopPhase(payload["phase"]).value
             values = {name: payload.get(name) for name in cls.__dataclass_fields__}
+            values["trial_setting_confirmed"] = payload.get("trial_setting_confirmed", False)
+            values["trial_invert_observed"] = payload.get("trial_invert_observed", False)
             for name in ("recovery_ended_at", "lockout_until", "last_lockout_until", "trial_started_at", "updated_at",
-                         "violation_since", "trial_deadline"):
+                         "violation_since", "trial_deadline", "trial_last_measurement_at"):
                 raw = values.get(name)
                 values[name] = _parse_iso(raw) if raw is not None else None
                 if raw is not None and values[name] is None:
                     return None
             if values["recovery_in_progress"] not in (True, False, None):
+                return None
+            if type(values["trial_setting_confirmed"]) is not bool or type(values["trial_invert_observed"]) is not bool:
                 return None
             for name in ("failure_count", "trial_attempt", "budget_used"):
                 if type(values[name]) is not int or values[name] < 0:
@@ -1333,7 +1346,9 @@ class InverterCoordinationLoop:
                 until = now + timedelta(seconds=limits.success_cooldown_seconds)
                 changes = {"lockout_until": max(until, state.lockout_until or until),
                            "last_lockout_until": max(until, state.last_lockout_until or until),
-                           "trial_started_at": None, "trial_deadline": None, "trial_command_id": None}
+                           "trial_started_at": None, "trial_deadline": None, "trial_command_id": None,
+                           "trial_setting_confirmed": False, "trial_last_measurement_at": None,
+                           "trial_invert_observed": False}
             state, _ = await self._transition(state, LoopPhase.MANUAL_OVERRIDE, "EXPLICIT_MANUAL_OVERRIDE", now, **changes)
             # The override is respected (no automatic write), but an unsafe
             # combination is never silent: evaluate it and demand attention.
@@ -1398,7 +1413,9 @@ class InverterCoordinationLoop:
                 until = now + timedelta(seconds=limits.success_cooldown_seconds)
                 changes = {"lockout_until": max(until, state.lockout_until or until),
                            "last_lockout_until": max(until, state.last_lockout_until or until),
-                           "trial_started_at": None, "trial_deadline": None, "trial_command_id": None}
+                           "trial_started_at": None, "trial_deadline": None, "trial_command_id": None,
+                           "trial_setting_confirmed": False, "trial_last_measurement_at": None,
+                           "trial_invert_observed": False}
                 reason = "TRIAL_ENDED_BY_GRID_CHARGING"
             state, _ = await self._transition(state, LoopPhase.GRID_CHARGING_UTILITY, reason, now, **changes)
             reasons = (reason,) + (("UTILITY_HOLD_REQUESTED_FROM_SBU",) if obs.output.value == SBU else ("UTILITY_VERIFIED",)
@@ -1421,40 +1438,90 @@ class InverterCoordinationLoop:
                          trial_active: bool, other_write: bool) -> LoopStatus:
         limits = self.limits
         self._reset_qualification()
-        sag = evaluate_battery_sag(obs, limits, self._violation_since)
-        self._violation_since = sag.violation_since
-        trigger = sag.trigger
-        success_exit = False
-        if trigger is None and trial_active and state.trial_deadline is not None and now >= state.trial_deadline:
-            trigger, success_exit = "TRIAL_DURATION_COMPLETE", True
-        unconfirmed_reasons: tuple[str, ...] = ()
-        if trial_active and state.phase in (LoopPhase.TRIAL_WRITE_PENDING.value, LoopPhase.TRIAL_UNCONFIRMED.value):
-            # SBU with a persisted trial intent but no confirmed start (e.g. a
-            # crash after the write): never harmless external SBU, never adopted
-            # silently. Bounded by the stored deadline and sag protection; only
-            # an explicit operator reconciliation confirms it.
+        measured = _utc(obs.measured_at)
+        previous_measurement = _utc(state.trial_last_measurement_at)
+        measurement_fresh = bool(
+            measured is not None and _fresh(measured, now, limits.telemetry_max_age_seconds)
+            and (previous_measurement is None or measured > previous_measurement)
+            and obs.working_mode in ("Line Mode", "Invert Mode")
+            and _number(obs.battery_voltage) is not None and _number(obs.load_w) is not None
+            and obs.charger.mode == SOLAR_ONLY and obs.output.value == SBU
+            and obs.output.readback_verified is True and obs.output.catalogue_verified is True)
+
+        if trial_active and state.phase in (LoopPhase.TRIAL_WRITE_PENDING.value, LoopPhase.TRIAL_UNCONFIRMED.value) \
+                and not state.trial_setting_confirmed:
+            # A crash after the write leaves only the durable pre-write intent.
+            # Do not adopt SBU from telemetry; reconcile the command readback first.
             if await self._trial_reconciled(state.trial_command_id):
-                state, _ = await self._transition(state, LoopPhase.SBU_ACTIVE, "TRIAL_RECONCILED_BY_OPERATOR", now)
+                state, persisted = await self._transition(
+                    state, LoopPhase.TRIAL_WRITE_PENDING, "TRIAL_SETTING_RECONCILED_AWAITING_FRESH_OBSERVATION", now,
+                    trial_setting_confirmed=True)
+                if not persisted:
+                    return LoopStatus(LoopPhase.FAULT_HOLD.value, None, "TRIAL_RECONCILIATION_NOT_PERSISTED",
+                                      ("TRIAL_RECONCILIATION_NOT_PERSISTED", "OPERATOR_ATTENTION_REQUIRED"),
+                                      state.lockout_until)
             else:
                 if state.phase != LoopPhase.TRIAL_UNCONFIRMED.value:
                     state, _ = await self._transition(state, LoopPhase.TRIAL_UNCONFIRMED,
                                                       "TRIAL_START_UNCONFIRMED", now)
                 await self._alert_once("TRIAL_UNCONFIRMED_OPERATOR_RECONCILIATION_REQUIRED", state.trial_command_id)
-                unconfirmed_reasons = ("TRIAL_UNCONFIRMED_OPERATOR_RECONCILIATION_REQUIRED",
-                                       "OPERATOR_ATTENTION_REQUIRED")
-        phase = (LoopPhase.TRIAL_UNCONFIRMED if state.phase == LoopPhase.TRIAL_UNCONFIRMED.value
-                 else LoopPhase.SBU_ACTIVE if trial_active else LoopPhase.EXTERNAL_SBU_OBSERVED)
+
+        returned_to_line = bool(trial_active and state.trial_invert_observed and obs.working_mode == "Line Mode")
+        sag = (evaluate_battery_sag(obs, limits, self._violation_since) if measurement_fresh else
+               SagAssessment(None, self._violation_since, ("TELEMETRY_OBSERVATION_UNKNOWN",)))
+        if measurement_fresh and trial_active and state.trial_setting_confirmed:
+            invert_observed = state.trial_invert_observed or obs.working_mode == "Invert Mode"
+            phase = LoopPhase.SBU_ACTIVE if obs.working_mode == "Invert Mode" else LoopPhase.TRIAL_SETTING_CONFIRMED
+            reason = ("TRIAL_INVERT_MODE_OBSERVED" if obs.working_mode == "Invert Mode" and not state.trial_invert_observed
+                      else "TRIAL_RETURNED_TO_LINE_MODE" if returned_to_line
+                      else "TRIAL_FRESH_OBSERVATION_CONFIRMED")
+            state, persisted = await self._transition(
+                state, phase, reason, now, trial_setting_confirmed=True,
+                trial_last_measurement_at=measured, trial_invert_observed=invert_observed,
+                violation_since=sag.violation_since)
+            if not persisted:
+                return LoopStatus(LoopPhase.FAULT_HOLD.value, None, "TRIAL_MEASUREMENT_NOT_PERSISTED",
+                                  ("TRIAL_MEASUREMENT_NOT_PERSISTED", "OPERATOR_ATTENTION_REQUIRED"),
+                                  state.lockout_until)
+        if measurement_fresh:
+            self._violation_since = sag.violation_since
+
+        trigger = sag.trigger
+        success_exit = unknown_exit = False
+        if trigger is None and trial_active and state.trial_deadline is not None and now >= state.trial_deadline:
+            if measurement_fresh and state.trial_setting_confirmed and state.trial_invert_observed:
+                trigger, success_exit = "TRIAL_DURATION_COMPLETE", True
+            else:
+                trigger, unknown_exit = "TRIAL_DURATION_EXPIRED_TELEMETRY_UNKNOWN", True
         if trigger is None:
-            state, _ = await self._transition(state, phase, "SBU_WITHIN_LIMITS" if trial_active
-                                              else "SBU_NOT_COMMANDED_BY_LOOP", now,
-                                              violation_since=sag.violation_since)
-            return LoopStatus(phase.value, SBU, state.transition_reason, sag.reasons + unconfirmed_reasons,
-                              state.lockout_until)
+            if trial_active and not state.trial_setting_confirmed:
+                phase = LoopPhase.TRIAL_UNCONFIRMED if state.phase == LoopPhase.TRIAL_UNCONFIRMED.value \
+                    else LoopPhase.TRIAL_WRITE_PENDING
+                reasons = ("SBU_SETTING_OUTCOME_UNCONFIRMED",
+                           "TRIAL_UNCONFIRMED_OPERATOR_RECONCILIATION_REQUIRED", "OPERATOR_ATTENTION_REQUIRED")
+            elif not measurement_fresh:
+                phase = LoopPhase.TRIAL_MEASUREMENT_UNKNOWN
+                reasons = ("TELEMETRY_OBSERVATION_UNKNOWN", "NO_SAG_INFERENCE", "TRIAL_IDENTITY_RETAINED")
+            else:
+                phase = (LoopPhase.SBU_ACTIVE if trial_active and obs.working_mode == "Invert Mode"
+                         else LoopPhase.TRIAL_SETTING_CONFIRMED if trial_active
+                         else LoopPhase.EXTERNAL_SBU_OBSERVED)
+                reasons = sag.reasons + (("SBU_SETTING_VERIFIED",) if trial_active else ("SBU_NOT_COMMANDED_BY_LOOP",))
+            return LoopStatus(phase.value, SBU, state.transition_reason, reasons, state.lockout_until)
+
+        voltage_trigger = trigger in ("SEVERE_SAG", "PROTECTIVE_LIMIT_PERSISTED")
+        failed_trial = bool(trial_active and state.trial_setting_confirmed and state.trial_invert_observed
+                            and voltage_trigger)
+        sag_trigger = trigger
+        if failed_trial and returned_to_line:
+            trigger = "SBU_TRIAL_FAILED_LINE_RETURN_WITH_SAG"
+        elif failed_trial:
+            trigger = "SBU_TRIAL_FAILED_VOLTAGE_SAG"
         if other_write:
-            return LoopStatus(phase.value, UTILITY, trigger, (trigger, "ANOTHER_WRITE_THIS_CYCLE"), state.lockout_until)
+            return LoopStatus(state.phase, UTILITY, trigger, (trigger, "ANOTHER_WRITE_THIS_CYCLE"), state.lockout_until)
         # Persist trigger, failure and lockout BEFORE any protective write.
-        failures = state.failure_count if success_exit else state.failure_count + 1
-        seconds = limits.success_cooldown_seconds if success_exit else limits.lockout_for_failure(failures)
+        failures = state.failure_count + 1 if failed_trial else state.failure_count
+        seconds = limits.lockout_for_failure(failures) if failed_trial else limits.success_cooldown_seconds
         until = now + timedelta(seconds=seconds)
         state, persisted = await self._transition(
             state, LoopPhase.FALLBACK_PENDING, trigger, now, failure_count=failures,
@@ -1486,7 +1553,8 @@ class InverterCoordinationLoop:
         post = (await self._observe_write("POST_WRITE", obs, expected=UTILITY, command_id=result.command_id)
                 if result.hardware_write_attempted else None)
         if result.status in ("VERIFIED", "NOOP"):
-            reason = "BOUNDED_TRIAL_COMPLETED" if success_exit else "PROTECTIVE_UTILITY_VERIFIED"
+            reason = (trigger if failed_trial else "BOUNDED_TRIAL_COMPLETED" if success_exit else
+                      "TRIAL_EXITED_WITH_UNKNOWN_OUTCOME" if unknown_exit else "PROTECTIVE_UTILITY_VERIFIED")
             confirm = ("POST_WRITE_OBSERVATION_CONFIRMED" if post is not None and post.output_priority == UTILITY
                        else "POST_WRITE_OBSERVATION_UNAVAILABLE" if result.hardware_write_attempted else "NO_WRITE_NEEDED")
             if post is not None and post.output_priority != UTILITY:
@@ -1494,15 +1562,19 @@ class InverterCoordinationLoop:
                 return LoopStatus(LoopPhase.UNKNOWN_PENDING.value, UTILITY, "POST_WRITE_OBSERVATION_MISMATCH",
                                   (trigger, "POST_WRITE_OBSERVATION_MISMATCH", "OPERATOR_ATTENTION_REQUIRED"),
                                   state.lockout_until, command=result)
-            state, persisted = await self._transition(state, LoopPhase.LOCKOUT, reason, now, trial_started_at=None,
-                                                      trial_deadline=None, trial_command_id=None)
+            state, persisted = await self._transition(
+                state, LoopPhase.LOCKOUT, reason, now, trial_started_at=None, trial_deadline=None,
+                trial_command_id=None, trial_setting_confirmed=False, trial_last_measurement_at=None,
+                trial_invert_observed=False)
             self._violation_since = None
             if not persisted:
                 return LoopStatus(LoopPhase.LOCKOUT.value, UTILITY, reason,
                                   (trigger, reason, "DURABLE_STATE_NOT_PERSISTED", "OPERATOR_ATTENTION_REQUIRED"),
                                   state.lockout_until, command=result)
             return LoopStatus(LoopPhase.LOCKOUT.value, UTILITY, reason,
-                              (trigger, reason, "SOLAR_ONLY_RETAINED", confirm), state.lockout_until, command=result)
+                              tuple(dict.fromkeys((trigger, sag_trigger, *sag.reasons, reason,
+                                                   "SOLAR_ONLY_RETAINED", confirm))),
+                              state.lockout_until, command=result)
         if result.status == "REFUSED":
             state, _ = await self._transition(state, LoopPhase.FAULT_HOLD, trigger, now)
             return LoopStatus(LoopPhase.FAULT_HOLD.value, UTILITY, trigger,
@@ -1516,15 +1588,77 @@ class InverterCoordinationLoop:
                              trial_active: bool, interlock: InterlockDecision | None,
                              prep: CyclePreparation, other_write: bool) -> LoopStatus:
         limits = self.limits
-        self._violation_since = None
         if trial_active:
+            # An external setting change can already have returned the
+            # inverter to Utility before this cycle. Preserve the failed-trial
+            # evidence when the next fresh DESS sample also shows Line Mode
+            # and a real sag; a missing or cached sample cannot do so.
+            measured = _utc(obs.measured_at)
+            fresh_line_sample = bool(
+                state.trial_invert_observed and obs.working_mode == "Line Mode"
+                and measured is not None and _fresh(measured, now, limits.telemetry_max_age_seconds)
+                and (state.trial_last_measurement_at is None or measured > state.trial_last_measurement_at)
+                and _number(obs.battery_voltage) is not None and _number(obs.load_w) is not None
+                and obs.output.readback_verified is True and obs.charger.provenance is ChargerProvenance.DEVICE_READBACK)
+            previous_violation = state.violation_since or self._violation_since
+            sag = (evaluate_battery_sag(obs, limits, previous_violation) if fresh_line_sample else
+                   SagAssessment(None, previous_violation, ("TELEMETRY_OBSERVATION_UNKNOWN",)))
+            if fresh_line_sample:
+                self._violation_since = sag.violation_since
+            if fresh_line_sample and sag.trigger in ("SEVERE_SAG", "PROTECTIVE_LIMIT_PERSISTED"):
+                failures = state.failure_count + 1
+                until = now + timedelta(seconds=limits.lockout_for_failure(failures))
+                reason = "SBU_TRIAL_FAILED_LINE_RETURN_WITH_SAG"
+                state, persisted = await self._transition(
+                    state, LoopPhase.LOCKOUT, reason, now, failure_count=failures,
+                    trial_started_at=None, trial_deadline=None, trial_command_id=None,
+                    trial_setting_confirmed=False, trial_last_measurement_at=None, trial_invert_observed=False,
+                    lockout_until=max(until, state.lockout_until or until),
+                    last_lockout_until=max(until, state.last_lockout_until or until))
+                if not persisted:
+                    return LoopStatus(LoopPhase.FAULT_HOLD.value, UTILITY, reason,
+                                      (reason, "DURABLE_STATE_NOT_PERSISTED", "OPERATOR_ATTENTION_REQUIRED"),
+                                      state.lockout_until)
+                return LoopStatus(LoopPhase.LOCKOUT.value, UTILITY, reason,
+                                  (reason, "SAG_OBSERVED_ON_FRESH_LINE_MODE_SAMPLE", "SOLAR_ONLY_RETAINED",
+                                   "NO_OUTPUT_WRITE_NEEDED"), state.lockout_until)
+            if fresh_line_sample and sag.violation_since is not None:
+                state, persisted = await self._transition(
+                    state, LoopPhase.TRIAL_SETTING_CONFIRMED, "TRIAL_LINE_RETURN_SAG_PENDING", now,
+                    trial_last_measurement_at=measured, violation_since=sag.violation_since)
+                if not persisted:
+                    return LoopStatus(LoopPhase.FAULT_HOLD.value, UTILITY, "TRIAL_LINE_RETURN_SAG_PENDING",
+                                      ("TRIAL_LINE_RETURN_SAG_PENDING", "DURABLE_STATE_NOT_PERSISTED",
+                                       "OPERATOR_ATTENTION_REQUIRED"), state.lockout_until)
+                return LoopStatus(LoopPhase.TRIAL_SETTING_CONFIRMED.value, UTILITY,
+                                  "TRIAL_LINE_RETURN_SAG_PENDING",
+                                  sag.reasons + ("SOLAR_ONLY_RETAINED", "NO_OUTPUT_WRITE_NEEDED"), state.lockout_until)
+            if state.trial_deadline is not None and now >= state.trial_deadline and not fresh_line_sample:
+                until = now + timedelta(seconds=limits.success_cooldown_seconds)
+                state, persisted = await self._transition(
+                    state, LoopPhase.LOCKOUT, "TRIAL_EXITED_WITH_UNKNOWN_OUTCOME", now, trial_started_at=None,
+                    trial_deadline=None, trial_command_id=None, trial_setting_confirmed=False,
+                    trial_last_measurement_at=None, trial_invert_observed=False,
+                    lockout_until=max(until, state.lockout_until or until),
+                    last_lockout_until=max(until, state.last_lockout_until or until), violation_since=None)
+                if not persisted:
+                    return LoopStatus(LoopPhase.FAULT_HOLD.value, UTILITY, "TRIAL_EXITED_WITH_UNKNOWN_OUTCOME",
+                                      ("TRIAL_EXITED_WITH_UNKNOWN_OUTCOME", "DURABLE_STATE_NOT_PERSISTED",
+                                       "OPERATOR_ATTENTION_REQUIRED"), state.lockout_until)
+                return LoopStatus(LoopPhase.LOCKOUT.value, UTILITY, "TRIAL_EXITED_WITH_UNKNOWN_OUTCOME",
+                                  ("TRIAL_EXITED_WITH_UNKNOWN_OUTCOME", "NO_SAG_INFERENCE",
+                                   "SOLAR_ONLY_RETAINED"), state.lockout_until)
             # Utility observed while a trial was believed active: external return.
+            self._violation_since = None
             until = now + timedelta(seconds=limits.success_cooldown_seconds)
             state, _ = await self._transition(
                 state, LoopPhase.LOCKOUT, "EXTERNAL_UTILITY_RETURN_DURING_TRIAL", now, trial_started_at=None,
-                trial_deadline=None, trial_command_id=None,
+                trial_deadline=None, trial_command_id=None, trial_setting_confirmed=False,
+                trial_last_measurement_at=None, trial_invert_observed=False, violation_since=None,
                 lockout_until=max(until, state.lockout_until or until),
                 last_lockout_until=max(until, state.last_lockout_until or until))
+        else:
+            self._violation_since = None
         if state.lockout_until is not None and state.lockout_until > now:
             self._reset_qualification()
             state, _ = await self._transition(state, LoopPhase.LOCKOUT, state.transition_reason, now)
@@ -1583,7 +1717,9 @@ class InverterCoordinationLoop:
         state, persisted = await self._transition(
             state, LoopPhase.TRIAL_WRITE_PENDING, "SBU_TRIAL_INTENT", now, trial_attempt=attempt,
             budget_day=day, budget_used=used + 1, trial_command_id=command_id, trial_started_at=now,
-            trial_deadline=now + timedelta(seconds=limits.trial_max_duration_seconds))
+            trial_deadline=now + timedelta(seconds=limits.trial_max_duration_seconds),
+            trial_setting_confirmed=False, trial_last_measurement_at=_utc(obs.measured_at),
+            trial_invert_observed=False)
         if not persisted:
             # Nothing was written; drop the unsaved intent rather than latch it.
             self._unpersisted = None
@@ -1620,28 +1756,28 @@ class InverterCoordinationLoop:
                                        post.output_priority, hardware_write_attempted=True)
         if result.status == "VERIFIED":
             self._reset_qualification()
-            target = LoopPhase.SBU_ACTIVE if post is not None else LoopPhase.TRIAL_UNCONFIRMED
-            state, persisted = await self._transition(state, target, "BOUNDED_TRIAL_STARTED", now)
-            if not persisted or target is LoopPhase.TRIAL_UNCONFIRMED:
+            # The command-specific setting readback confirms only the setting.
+            # Physical operating mode and load response require the next fresh
+            # DESS measurement, strictly newer than the pre-write sample.
+            state, persisted = await self._transition(
+                state, LoopPhase.TRIAL_WRITE_PENDING, "SBU_SETTING_VERIFIED_AWAITING_FRESH_OBSERVATION", now,
+                trial_setting_confirmed=True)
+            if not persisted:
                 # Post-write evidence or the state save failed: the trial is
                 # unconfirmed (latched in memory; the store still holds
                 # TRIAL_WRITE_PENDING with identity and deadline). Fail closed:
                 # no new trial, sag protection and the deadline still apply.
                 self._state = replace(state, phase=LoopPhase.TRIAL_UNCONFIRMED.value)
-                if not persisted:
-                    self._unpersisted = self._state
+                self._unpersisted = self._state
                 await self._alert_once("TRIAL_UNCONFIRMED_OPERATOR_RECONCILIATION_REQUIRED", state.trial_command_id)
                 return LoopStatus(LoopPhase.TRIAL_UNCONFIRMED.value, SBU, "BOUNDED_TRIAL_STARTED",
-                                  ("REPORTED_SETTING_ONLY", "TRIAL_UNCONFIRMED_OPERATOR_RECONCILIATION_REQUIRED",
-                                   "POST_WRITE_OBSERVATION_UNAVAILABLE" if post is None else "DURABLE_STATE_NOT_PERSISTED",
+                                  ("REPORTED_SETTING_ONLY", "DURABLE_STATE_NOT_PERSISTED",
                                    "OPERATOR_ATTENTION_REQUIRED"),
                                   state.lockout_until, command=result, assessment=assessment, clearance=clearance)
-            # Without a persisted confirmation SBU is still monitored for sag
-            # every cycle; the gap is surfaced, never treated as success proof.
-            confirm = ("POST_WRITE_OBSERVATION_CONFIRMED" if post is not None
-                       else "POST_WRITE_OBSERVATION_UNAVAILABLE")
-            return LoopStatus(LoopPhase.SBU_ACTIVE.value, SBU, "BOUNDED_TRIAL_STARTED",
-                              ("REPORTED_SETTING_ONLY", "PHYSICAL_MODE_NOT_PROVEN", confirm), state.lockout_until,
+            return LoopStatus(LoopPhase.TRIAL_WRITE_PENDING.value, SBU,
+                              "SBU_SETTING_VERIFIED_AWAITING_FRESH_OBSERVATION",
+                              ("SBU_SETTING_READBACK_VERIFIED", "PHYSICAL_MODE_NOT_YET_CONFIRMED",
+                               "WAITING_FOR_NEXT_FRESH_DESS_MEASUREMENT"), state.lockout_until,
                               command=result, assessment=assessment, clearance=clearance)
         if result.status == "REFUSED" or result.status == "NOOP":
             # Refused before any intent: no write happened, so the identity is released.

@@ -64,9 +64,15 @@ class FakeConn:
             raise ConnectionError("database down")
         if sql.strip() == "SELECT 1":
             return 1
+        if "metadata->>'event_id' = $1" in sql:
+            for key, row in self.pool.rows["power_mode_events"].items():
+                if row[4] and json.loads(row[4]).get("event_id") == args[0]:
+                    return key
         if "metadata->>'event_id'" in sql:
             row = self.pool.rows["power_mode_events"].get(args[0])
             return json.loads(row[4]).get("event_id") if row and row[4] else None
+        if "MAX(time)" in sql and "inverter_metrics" in sql:
+            return max(self.pool.rows["inverter_metrics"], default=None)
         return 0  # SELECT COUNT(*)
 
     @asynccontextmanager
@@ -175,11 +181,12 @@ class EventWriterTests(unittest.IsolatedAsyncioTestCase):
         self.collector.pool.fail = True
         self.assertEqual(await self.collector.persist_pending_events(), 0)
         self.assertEqual(self.rec.persistence_status, "degraded")
-        self.assertEqual(len(self.rec.pending()), 1)
+        self.assertEqual([event.event_kind for event in self.rec.pending()],
+                         ["mode_transition", "database_persistence_failure"])
         self.collector.pool.fail = False
         self.assertEqual(await self.collector.persist_pending_events(), 0)  # backing off
         self.collector._persist_retry_at = time.monotonic() - 1
-        self.assertEqual(await self.collector.persist_pending_events(), 1)
+        self.assertEqual(await self.collector.persist_pending_events(), 2)
         self.assertEqual(self.rec.persistence_status, "available")
 
     async def test_missing_pool_is_unavailable(self):
@@ -206,9 +213,11 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.pool = self.collector.pool
 
     def transition(self, minute=0):
-        self.rec.observe(dd(timestamp="a%d" % minute), received_at=self.now + timedelta(minutes=minute))
+        # These are persistence fixtures, not telemetry-gap fixtures.
+        offset = timedelta(seconds=minute * 10)
+        self.rec.observe(dd(timestamp="a%d" % minute), received_at=self.now + offset)
         self.rec.observe(dd(working_state="Invert Mode", timestamp="b%d" % minute),
-                         received_at=self.now + timedelta(minutes=minute, seconds=30))
+                         received_at=self.now + offset + timedelta(seconds=3))
         return self.rec.pending()[-1]
 
     def allow_retry(self):
@@ -219,16 +228,17 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
         event = self.transition()
         self.pool.zero_rows = True
         self.assertEqual(await self.collector.persist_pending_events(), 0)
-        self.assertEqual(self.rec.pending(), (event,))
+        self.assertEqual([queued.event_kind for queued in self.rec.pending()],
+                         ["mode_transition", "database_persistence_failure"])
         self.assertEqual(self.rec.events_persisted, 0)
         self.assertEqual(self.rec.persistence_status, "degraded")
         self.assertEqual(self.pool.rows["power_mode_events"], {})
         # Once the database stores rows again, the same event is written once.
         self.pool.zero_rows = False
         self.allow_retry()
-        self.assertEqual(await self.collector.persist_pending_events(), 1)
-        self.assertEqual(self.pool.stored_event_ids(), [event.event_id])
-        self.assertEqual((self.rec.events_persisted, self.rec.events_reconciled_existing), (1, 0))
+        self.assertEqual(await self.collector.persist_pending_events(), 2)
+        self.assertEqual(self.pool.stored_event_ids()[0], event.event_id)
+        self.assertEqual((self.rec.events_persisted, self.rec.events_reconciled_existing), (2, 0))
 
     async def test_unrecognised_command_tag_is_not_acknowledged(self):
         self.transition()
@@ -237,21 +247,53 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 self.pool.status_override = status
                 self.allow_retry()
                 self.assertEqual(await self.collector.persist_pending_events(), 0)
-                self.assertEqual(len(self.rec.pending()), 1)
+                self.assertEqual([queued.event_kind for queued in self.rec.pending()],
+                                 ["mode_transition", "database_persistence_failure"])
                 self.assertEqual(self.rec.events_persisted, 0)
 
     async def test_lost_commit_acknowledgement_is_reconciled_without_duplicate(self):
         event = self.transition()
         self.pool.lose_commit_ack = True  # rows committed, client sees an error
         self.assertEqual(await self.collector.persist_pending_events(), 0)
-        self.assertEqual(self.rec.pending(), (event,))  # uncertain: not acknowledged
+        self.assertEqual([queued.event_kind for queued in self.rec.pending()],
+                         ["mode_transition", "database_persistence_failure"])  # uncertain: not acknowledged
         self.assertEqual(len(self.pool.rows["power_mode_events"]), 1)
         self.allow_retry()
-        self.assertEqual(await self.collector.persist_pending_events(), 1)
-        self.assertEqual(self.pool.stored_event_ids(), [event.event_id])  # no duplicate event row
+        self.assertEqual(await self.collector.persist_pending_events(), 2)
+        self.assertEqual(self.pool.stored_event_ids()[0], event.event_id)  # no duplicate original event row
+        self.assertEqual([json.loads(row[4])["event_kind"] for row in self.pool.pool_rows("power_mode_events")],
+                         ["mode_transition", "database_persistence_failure"])
         self.assertEqual(len(self.pool.rows["inverter_metrics"]), 1)  # no duplicate metrics row
-        self.assertEqual((self.rec.events_persisted, self.rec.events_reconciled_existing), (1, 1))
+        self.assertEqual((self.rec.events_persisted, self.rec.events_reconciled_existing), (2, 1))
         self.assertEqual(self.rec.pending(), ())
+
+    async def test_database_failure_is_logged_once_and_retained_until_write_succeeds(self):
+        self.transition()
+        self.pool.fail = True
+        self.assertEqual(await self.collector.persist_pending_events(), 0)
+        self.assertEqual([event.event_kind for event in self.rec.pending()],
+                         ["mode_transition", "database_persistence_failure"])
+        self.allow_retry()
+        await self.collector.persist_pending_events()
+        self.assertEqual(sum(event.event_kind == "database_persistence_failure"
+                             for event in self.rec.pending()), 1)
+        self.pool.fail = False
+        self.allow_retry()
+        self.assertEqual(await self.collector.persist_pending_events(), 2)
+        stored_kinds = [json.loads(row[4])["event_kind"] for row in self.pool.pool_rows("power_mode_events")]
+        self.assertEqual(stored_kinds, ["mode_transition", "database_persistence_failure"])
+
+    async def test_restart_with_five_or_fifteen_minute_checkpoint_spacing_is_not_an_outage(self):
+        for minutes in (5, 15):
+            with self.subTest(minutes=minutes):
+                before = AdaptiveTelemetryRecorder()
+                before.attach_writer()
+                before.observe(dd(), received_at=self.now - timedelta(minutes=minutes))
+                restarted = AdaptiveTelemetryRecorder()
+                restarted.attach_writer()
+                restarted.observe(dd(), received_at=self.now)
+                self.assertFalse(any(event.event_kind in ("telemetry_interruption", "telemetry_recovery")
+                                     for event in restarted.pending()))
 
     async def test_foreign_row_at_persistence_key_is_rekeyed_not_acknowledged(self):
         event = self.transition()
@@ -289,7 +331,8 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.collector.persist_pending_events(), 0)
         # The first event's insert at clash[0] was rolled back with the batch.
         self.assertNotIn(clash[0], self.pool.rows["power_mode_events"])
-        self.assertEqual([e.event_id for e in self.rec.pending()], queued)
+        self.assertEqual([e.event_id for e in self.rec.pending()], queued + [
+            next(e.event_id for e in self.rec.pending() if e.event_kind == "database_persistence_failure")])
         self.assertEqual(self.rec.events_persisted, 0)
 
     async def test_retry_preserves_order_and_stable_keys(self):
@@ -299,14 +342,25 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.pool.fail = True
         await self.collector.persist_pending_events()
         keys = dict(self.collector._event_keys)
+        queued.append(next(e.event_id for e in self.rec.pending()
+                           if e.event_kind == "database_persistence_failure"))
         self.pool.fail = False
         self.allow_retry()
-        self.assertEqual(await self.collector.persist_pending_events(), 3)
+        self.assertEqual(await self.collector.persist_pending_events(), 4)
         self.assertEqual(self.pool.stored_event_ids(), queued)  # receipt order == key order
         self.assertEqual(list(keys), queued[:1])  # failed on the first INSERT
         stored_at = {json.loads(row[4])["event_id"]: row[0] for row in self.pool.pool_rows("power_mode_events")}
         self.assertEqual(stored_at[queued[0]], keys[queued[0]])  # retry reused the stable key
         self.assertEqual(self.collector._event_keys, {})  # bounded: cleared on acknowledgement
+
+    async def test_sparse_checkpoint_spacing_is_not_replayed_as_a_telemetry_incident(self):
+        for minutes in (5, 15):
+            with self.subTest(minutes=minutes):
+                restarted = AdaptiveTelemetryRecorder()
+                restarted.attach_writer()
+                restarted.observe(dd(), received_at=self.now - timedelta(minutes=minutes))
+                self.assertFalse(any(event.event_kind in ("telemetry_interruption", "telemetry_recovery")
+                                     for event in restarted.pending()))
 
     async def test_events_arriving_during_the_write_are_kept(self):
         written = self.transition(0)
@@ -315,7 +369,7 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
         def concurrent_dess_response():
             if not arrivals:
                 arrivals.append(True)
-                self.rec.observe(dd(timestamp="late"), received_at=self.now + timedelta(minutes=9))
+                self.rec.observe(dd(timestamp="late"), received_at=self.now + timedelta(minutes=1))
 
         self.pool.during_execute = concurrent_dess_response
         self.assertEqual(await self.collector.persist_pending_events(), 1)
@@ -342,7 +396,8 @@ class VerifiedPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.pool.zero_rows = True
         await self.collector.collect_data(DevMgr())
         self.assertEqual(self.rec.persistence_status, "degraded")
-        self.assertEqual(self.rec.pending(), ())
+        self.assertEqual([event.event_kind for event in self.rec.pending()],
+                         ["database_persistence_failure"])
         self.assertEqual(self.rec.checkpoints, 0)
 
 
@@ -379,7 +434,8 @@ class CheckpointTests(unittest.IsolatedAsyncioTestCase):
         self.collector.pool.fail = True
         await self.collector.collect_data(DevMgr())
         self.assertEqual(self.rec.persistence_status, "degraded")
-        self.assertEqual(self.rec.pending(), ())
+        self.assertEqual([event.event_kind for event in self.rec.pending()],
+                         ["database_persistence_failure"])
 
     async def test_legacy_clock_heuristic_mode_change_is_not_logged_with_recorder(self):
         self.collector._log_mode_change_event = AsyncMock()
@@ -404,7 +460,7 @@ class CheckpointTests(unittest.IsolatedAsyncioTestCase):
             if minute % 5 == 0:
                 self.rec.add_checkpoint(collected_at=start + timedelta(minutes=minute, seconds=1))
         await self.collector.persist_pending_events()
-        self.assertEqual(self.collector.pool.tables(), ["power_mode_events"] * 12)  # checkpoints only
+        self.assertEqual(self.collector.pool.tables(), ["power_mode_events"] * 13)  # plus one repeated-payload event
         self.assertEqual(self.rec.repeats, 59)
 
 
@@ -446,14 +502,12 @@ class IntervalTests(unittest.TestCase):
     def test_charging_emergency_and_switching_keep_precedence(self):
         self.stable_night()
         self.collector._current_mode = PowerMode.GRID
-        self.assertEqual(self.interval(battery_current_chg=5.0), 60)
-        self.collector._charge_detail_until = 0.0
-        self.assertEqual(self.interval(charger_priority="solar_and_mains"), 60)
-        self.collector._charge_detail_until = 0.0
-        self.assertEqual(self.interval(battery_voltage=24.9), 60)
+        self.assertEqual(self.interval(battery_current_chg=5.0), 900)
+        self.assertEqual(self.interval(charger_priority="solar_and_mains"), 900)
+        self.assertEqual(self.interval(battery_voltage=24.9), 300)
         self.assertEqual(self.interval(battery_voltage=25.3), 300)
         self.collector._current_mode = PowerMode.SWITCHING
-        self.assertEqual(self.interval(), 10)
+        self.assertEqual(self.interval(), 300)
 
     def test_without_recorder_legacy_intervals_apply(self):
         collector = TimescaleDataCollector(database_url="synthetic")
@@ -550,13 +604,25 @@ class StartupRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tdc, "asyncpg", fake, create=True):
             await self.run_until(collector, lambda: rec.events_persisted >= 1, stop)
         self.assertEqual(fake.calls, 3)
-        self.assertEqual(statuses[:2], [(False, "unavailable", 1)] * 2)
+        self.assertEqual(statuses[:2], [(False, "unavailable", 2)] * 2)
         self.assertTrue(statuses[2][0])
         (pool,) = fake.pools
-        self.assertEqual(pool.stored_event_ids(), [event.event_id])  # exactly once
-        self.assertEqual((rec.events_persisted, rec.events_reconciled_existing, rec.queue_drops), (1, 0, 0))
+        self.assertEqual(pool.stored_event_ids()[0], event.event_id)  # exactly once
+        self.assertEqual(len(pool.stored_event_ids()), 2)  # plus the observed DB outage
+        self.assertEqual((rec.events_persisted, rec.events_reconciled_existing, rec.queue_drops), (2, 0, 0))
         self.assertEqual(rec.pending(), ())
         collector.collect_data.assert_awaited()  # collection resumed without an app restart
+
+    async def test_initialize_does_not_use_checkpoint_time_as_a_dess_receipt(self):
+        rec = AdaptiveTelemetryRecorder()
+        collector = self.collector(rec)
+        fake = _FakeAsyncpg()
+        at = self.now - timedelta(minutes=7)
+        fake.rows["inverter_metrics"][at] = (at,)
+        with patch.object(tdc, "asyncpg", fake, create=True):
+            self.assertTrue(await collector.initialize())
+        self.assertIsNone(rec.latest_received_at)
+        self.assertFalse(any(event.event_kind == "telemetry_interruption" for event in rec.pending()))
 
     async def test_half_initialised_pool_is_closed_before_retry(self):
         rec = AdaptiveTelemetryRecorder()
@@ -758,11 +824,14 @@ class LoopFaultIsolationTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for(lambda: self.fake.calls >= calls_while_down + 2)  # reconnect retried
         during.append(self.transition())  # more events while recovering
         during.append(self.transition())
+        database_failure = next(event for event in self.rec.pending()
+                                if event.event_kind == "database_persistence_failure")
         self.assertEqual(self.rec.events_persisted, 1)
         self.fake.down = False
-        await self.wait_for(lambda: self.rec.events_persisted == 4)
+        await self.wait_for(lambda: self.rec.events_persisted == 5)
         await self.finish()
-        self.assertEqual(self.stored_ids(), [first.event_id] + [e.event_id for e in during])  # once, in order
+        self.assertEqual(self.stored_ids(), [first.event_id, during[0].event_id, database_failure.event_id] +
+                         [e.event_id for e in during[1:]])  # once, in order
         self.assertEqual(self.rec.events_reconciled_existing, 1)  # the lost-ack row was recognised
         self.assertEqual(len(self.fake.rows["inverter_metrics"]), 4)
         self.assertEqual((self.rec.queue_drops, self.rec.pending()), (0, ()))
@@ -777,7 +846,7 @@ class LoopFaultIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.start()
         await self.wait_for(lambda: self.fake.calls >= 2)
         events = [self.transition() for _ in range(4)]
-        self.assertEqual(rec.queue_drops, 2)
+        self.assertEqual(rec.queue_drops, 3)  # the outage event also occupied one bounded queue slot
         self.fake.down = False
         await self.wait_for(lambda: rec.events_persisted == 2)
         await self.finish()
@@ -789,13 +858,16 @@ class LoopFaultIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.fake.pools[0].zero_rows = True  # every INSERT reports INSERT 0 0
         events = [self.transition(), self.transition()]
         await self.wait_for(lambda: self.collector.persist_failures >= 3)
+        database_failure = next(e for e in self.rec.pending()
+                                if e.event_kind == "database_persistence_failure")
         self.assertEqual(self.rec.events_persisted, 0)
-        self.assertEqual([e.event_id for e in self.rec.pending()], [e.event_id for e in events])
+        self.assertEqual([e.event_id for e in self.rec.pending()],
+                         [e.event_id for e in events] + [database_failure.event_id])
         self.assertEqual(self.rec.persistence_status, "degraded")
         self.fake.pools[0].zero_rows = False
-        await self.wait_for(lambda: self.rec.events_persisted == 2)
+        await self.wait_for(lambda: self.rec.events_persisted == 3)
         await self.finish()
-        self.assertEqual(self.stored_ids(), [e.event_id for e in events])
+        self.assertEqual(self.stored_ids(), [e.event_id for e in events] + [database_failure.event_id])
 
     async def test_persistent_failures_are_not_a_busy_loop_and_logs_are_bounded(self):
         self.collector.collect_data = AsyncMock(side_effect=RuntimeError("always"))

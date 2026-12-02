@@ -42,17 +42,20 @@ SUN_TRANSITION_MARGIN_SECONDS = 60 * 60
 # A receipt older than one DESS update period (~5 min) is not current: the
 # collector must not save it again as a fresh checkpoint.
 RECEIPT_STALE_SECONDS = 300
-# Responses further apart than this mean at least one DESS update window was
-# not observed; a change across such a gap is labelled as a gap, not a switch.
-SAMPLE_GAP_SECONDS = 600
-# Detail collections (charging/emergency at 60 s) still write inverter_metrics,
-# but checkpoint *event markers* are not written more often than this.
+# Responses further apart than three expected DESS polls mean an update window
+# was missed; a change across that span is labelled as a gap, not a switch.
+EXPECTED_POLL_SECONDS = 300
+SAMPLE_GAP_SECONDS = 3 * EXPECTED_POLL_SECONDS
+# Checkpoint rows follow the DESS update cadence; they do not define request health.
 CHECKPOINT_MARKER_MIN_SPACING_SECONDS = 290
+TELEMETRY_GAP_THRESHOLD_SECONDS = SAMPLE_GAP_SECONDS
 DEFAULT_QUEUE_SIZE = 256
 MAX_WRITE_BATCH = 100
 
 TIMESTAMP_QUALITY = "device_time_unverified"
-EVENT_KINDS = ("mode_transition", "significant_payload_change", "checkpoint")
+EVENT_KINDS = ("mode_transition", "significant_payload_change", "checkpoint", "telemetry_interruption",
+               "telemetry_recovery", "dess_api_request_failure", "database_persistence_failure",
+               "repeated_payload")
 
 # DeviceData attribute -> persisted diagnostic name and its bin width.
 # PERSISTENCE NOISE FILTERS ONLY. These decide whether a changed payload is
@@ -158,6 +161,7 @@ class TelemetryEvent:
     payload_changed_since_last_checkpoint: bool | None = None
     battery_soc: float | None = None
     metrics: dict[str, object] = field(default_factory=dict)
+    details: dict[str, object] = field(default_factory=dict)
     # Stable identity across write retries and processes. The writer stores it
     # in metadata and uses it to confirm that an existing row is this event.
     event_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -179,6 +183,7 @@ class TelemetryEvent:
         }
         if self.event_kind == "checkpoint":
             result["payload_changed_since_last_checkpoint"] = self.payload_changed_since_last_checkpoint
+        result.update(self.details)
         return result
 
 
@@ -204,6 +209,12 @@ class AdaptiveTelemetryRecorder:
         self.writer_attached = False
         self.latest_data: Any | None = None
         self.latest_received_at: datetime | None = None
+        self._open_gap: dict[str, Any] | None = None
+        self._gap_causes: set[str] = set()
+        self._failed_polls = 0
+        self._database_failure_active = False
+        self._database_failure_at: datetime | None = None
+        self._repeat_event_emitted = False
         self.latest_sun_times_raw: object | None = None
         self._last_quantized: dict[str, float | None] | None = None
         self._last_fingerprint: str | None = None
@@ -224,6 +235,8 @@ class AdaptiveTelemetryRecorder:
         self.queue_drops = 0
         self.verified_independent_observations = 0
         self.device_time_verified_observations = 0
+        self.api_request_failures = 0
+        self.database_persistence_failures = 0
         self.persistence_status = "disabled"
         self.last_persisted_at: datetime | None = None
 
@@ -273,6 +286,128 @@ class AdaptiveTelemetryRecorder:
     def _metrics(data: Any) -> dict[str, object]:
         return {column: _scalar(getattr(data, attr, None)) for column, attr in _METRIC_SOURCES.items()}
 
+    @staticmethod
+    def _incident_id(start: datetime) -> str:
+        return "telemetry-gap-" + str(int(start.timestamp() * 1000))
+
+    @staticmethod
+    def _stable_event_id(kind: str, incident_id: str) -> str:
+        return uuid.uuid5(uuid.NAMESPACE_URL, "dessmonitor:%s:%s" % (kind, incident_id)).hex
+
+    @staticmethod
+    def _cause_label(causes: set[str]) -> str:
+        labels = {
+            "DESS_API_REQUEST_FAILURE": "DESS API request failure",
+            "DATABASE_PERSISTENCE_FAILURE": "Database persistence failure",
+        }
+        return "; ".join(labels[code] for code in sorted(causes) if code in labels) or "Cause unknown"
+
+    def _begin_gap(self, start: datetime, detected_at: datetime, *, boundary_source: str) -> None:
+        if self._open_gap is not None:
+            return
+        incident_id = self._incident_id(start)
+        causes = set(self._gap_causes)
+        if (self._database_failure_at is not None and self._database_failure_at >= start
+                and self._database_failure_active):
+            causes.add("DATABASE_PERSISTENCE_FAILURE")
+        self._open_gap = {"incident_id": incident_id, "start": start, "causes": causes}
+        details = {
+            "event_at": detected_at.isoformat(),
+            "incident_id": incident_id,
+            "gap_start_at": start.isoformat(),
+            "first_missing_at": (start + timedelta(seconds=EXPECTED_POLL_SECONDS)).isoformat(),
+            "detected_at": detected_at.isoformat(),
+            "threshold_seconds": TELEMETRY_GAP_THRESHOLD_SECONDS,
+            "cause": self._cause_label(causes),
+            "cause_evidence": sorted(causes),
+            "boundary_source": boundary_source,
+        }
+        self._enqueue("telemetry_interruption", self._last_mode, "TELEMETRY_INTERRUPTED", (), {}, detected_at,
+                      self._last_fingerprint or "none", start, "gap", details=details,
+                      event_id=self._stable_event_id("telemetry_interruption", incident_id))
+
+    def _finish_gap(self, received: datetime, *, response_quality: str) -> None:
+        gap = self._open_gap
+        if gap is None:
+            return
+        start = gap["start"]
+        causes = set(gap["causes"]) | self._gap_causes
+        if self._database_failure_active and self._database_failure_at is not None and self._database_failure_at >= start:
+            causes.add("DATABASE_PERSISTENCE_FAILURE")
+        incident_id = gap["incident_id"]
+        details = {
+            "event_at": received.isoformat(),
+            "incident_id": incident_id,
+            "gap_start_at": start.isoformat(),
+            "gap_end_at": received.isoformat(),
+            "duration_seconds": max(0.0, (received - start).total_seconds()),
+            "cause": self._cause_label(causes),
+            "cause_evidence": sorted(causes),
+            "boundary_source": "successful_dess_response",
+            "recovery_response_quality": response_quality,
+        }
+        self._enqueue("telemetry_recovery", self._last_mode, "TELEMETRY_RECOVERED", (), {}, received,
+                      self._last_fingerprint or "none", start, "gap", details=details,
+                      event_id=self._stable_event_id("telemetry_recovery", incident_id))
+        self._open_gap = None
+        self._gap_causes.clear()
+        self._failed_polls = 0
+
+    def note_dess_request_failures(self, failures: object, *, failed_at: datetime,
+                                   telemetry_available: bool) -> None:
+        """Record observed request errors; count at most one missing poll per monitor cycle."""
+        at = _utc(failed_at)
+        if at is None:
+            return
+        items = list(failures) if isinstance(failures, (list, tuple)) else [failures]
+        if not items:
+            items = [None]
+        for error in items:
+            if isinstance(error, dict):
+                error_type = error.get("error_type")
+                error_code = error.get("error_code")
+            else:
+                error_type = type(error).__name__ if error is not None else "RequestError"
+                error_code = getattr(error, "err", None)
+            if not isinstance(error_type, str) or not error_type.isidentifier():
+                error_type = "RequestError"
+            error_code = error_code if isinstance(error_code, int) and not isinstance(error_code, bool) else None
+            self.api_request_failures += 1
+            self._enqueue("dess_api_request_failure", self._last_mode, "DESS_API_REQUEST_FAILED", (), {}, at,
+                          self._last_fingerprint or "none", self.latest_received_at, "request_failed",
+                          details={"event_at": at.isoformat(), "error_type": error_type,
+                                   "error_code": error_code, "telemetry_available": bool(telemetry_available)})
+        if telemetry_available:
+            return
+        self._failed_polls += 1
+        self._gap_causes.add("DESS_API_REQUEST_FAILURE")
+        if (self._open_gap is None and self.latest_received_at is not None
+                and self._failed_polls >= 3
+                and (at - self.latest_received_at).total_seconds() >= TELEMETRY_GAP_THRESHOLD_SECONDS):
+            self._begin_gap(self.latest_received_at, at, boundary_source="three_failed_dess_polls")
+
+    def note_database_persistence_failure(self, *, failed_at: datetime, error_type: str) -> None:
+        at = _utc(failed_at)
+        if at is None:
+            return
+        if self._database_failure_active:
+            return
+        self._database_failure_active = True
+        self._database_failure_at = at
+        self.database_persistence_failures += 1
+        self._gap_causes.add("DATABASE_PERSISTENCE_FAILURE")
+        if self._open_gap is not None:
+            self._open_gap["causes"].add("DATABASE_PERSISTENCE_FAILURE")
+        safe_type = error_type if isinstance(error_type, str) and error_type.isidentifier() else "PersistenceError"
+        self._enqueue("database_persistence_failure", "", "DATABASE_PERSISTENCE_FAILED", (), {}, at,
+                      self._last_fingerprint or "none", self.latest_received_at, "persistence_failed",
+                      details={"event_at": at.isoformat(), "error_type": safe_type,
+                               "incident_id": self._open_gap.get("incident_id") if self._open_gap else None})
+
+    def note_database_persistence_recovered(self) -> None:
+        self._database_failure_active = False
+        self._database_failure_at = None
+
     def observe(self, data: Any, *, received_at: datetime, sun_times: object | None = None) -> None:
         """Bounded bookkeeping for one successful DESS response. No I/O."""
         received = _utc(received_at)
@@ -291,9 +426,22 @@ class AdaptiveTelemetryRecorder:
         if self._last_fingerprint is None:
             # First response after start/restart is the baseline: nothing to compare with.
             self._accept(fingerprint, quantized, mode, received)
+            self._finish_gap(received, response_quality="first_response_after_process_start")
+            self._gap_causes.clear()
+            self._failed_polls = 0
             return
         if fingerprint == self._last_fingerprint:
             self.repeats += 1
+            if not self._repeat_event_emitted:
+                self._enqueue("repeated_payload", mode, "REPEATED_IDENTICAL_PAYLOAD", (), {}, received, fingerprint,
+                              previous_receipt, "same_payload", details={"event_at": received.isoformat(),
+                                                                         "first_repeat_at": received.isoformat(),
+                                                                         "repeat_count": 1,
+                                                                         "condition": "repeated_identical_payload_not_an_outage"})
+                self._repeat_event_emitted = True
+            self._finish_gap(received, response_quality="repeated_identical_payload_not_new_measurement")
+            self._gap_causes.clear()
+            self._failed_polls = 0
             return
 
         self.changed_payloads += 1
@@ -309,7 +457,8 @@ class AdaptiveTelemetryRecorder:
         if previous_mode in TRANSITION_MODES and mode in TRANSITION_MODES and previous_mode != mode:
             self.mode_transitions += 1
             self._enqueue("mode_transition", previous_mode, mode, tuple(changed), quantized, received,
-                          fingerprint, previous_receipt, continuity, soc=soc, metrics=self._metrics(data))
+                          fingerprint, previous_receipt, continuity, soc=soc, metrics=self._metrics(data),
+                          details={"cause": "Cause unknown"})
         elif changed:
             self.significant_changes += 1
             self._enqueue("significant_payload_change", previous_mode, mode, tuple(changed),
@@ -317,6 +466,10 @@ class AdaptiveTelemetryRecorder:
                           received, fingerprint, previous_receipt, continuity, soc=soc,
                           metrics=self._metrics(data))
         self._accept(fingerprint, quantized, mode, received)
+        self._repeat_event_emitted = False
+        self._finish_gap(received, response_quality="changed_dess_payload")
+        self._gap_causes.clear()
+        self._failed_polls = 0
 
     def _accept(self, fingerprint: str, quantized: dict[str, float | None], mode: str,
                 received: datetime) -> None:
@@ -331,7 +484,8 @@ class AdaptiveTelemetryRecorder:
     def _enqueue(self, kind: str, from_mode: str, to_mode: str, changed: tuple[str, ...],
                  values: dict[str, float | None], received: datetime, fingerprint: str,
                  previous_receipt: datetime | None, continuity: str, *, soc: float | None = None,
-                 payload_changed: bool | None = None, metrics: dict[str, object] | None = None) -> None:
+                 payload_changed: bool | None = None, metrics: dict[str, object] | None = None,
+                 details: dict[str, object] | None = None, event_id: str | None = None) -> None:
         if not self.writer_attached:
             return
         if len(self._events) >= self.queue_size:
@@ -349,7 +503,7 @@ class AdaptiveTelemetryRecorder:
             changed_fields=changed, quantized_values=values, receipt_at=received,
             payload_fingerprint=fingerprint, previous_receipt_at=previous_receipt,
             sample_continuity=continuity, payload_changed_since_last_checkpoint=payload_changed,
-            battery_soc=soc, metrics=metrics or {},
+            battery_soc=soc, metrics=metrics or {}, details=details or {}, event_id=event_id or uuid.uuid4().hex,
         ))
 
     def pending(self, limit: int = MAX_WRITE_BATCH) -> tuple[TelemetryEvent, ...]:
@@ -486,6 +640,8 @@ class AdaptiveTelemetryRecorder:
             "queue_drops": self.queue_drops,
             "verified_independent_observations": self.verified_independent_observations,
             "device_time_verified_observations": self.device_time_verified_observations,
+            "api_request_failures": self.api_request_failures,
+            "database_persistence_failures": self.database_persistence_failures,
             "last_receipt_at": self.latest_received_at.isoformat() if self.latest_received_at else None,
             "last_receipt_age_seconds": age,
             "last_verified_measurement_at": None,
@@ -502,7 +658,9 @@ __all__ = [
     "CHECKPOINT_MARKER_MIN_SPACING_SECONDS",
     "DAY_CHECKPOINT_SECONDS",
     "EVENT_KINDS",
+    "EXPECTED_POLL_SECONDS",
     "MAX_WRITE_BATCH",
+    "TELEMETRY_GAP_THRESHOLD_SECONDS",
     "PERSISTENCE_NOISE_BINS",
     "RECEIPT_STALE_SECONDS",
     "SAMPLE_GAP_SECONDS",

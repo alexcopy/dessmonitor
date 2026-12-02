@@ -205,6 +205,7 @@ class DessAPI:
         self.secret: Optional[str] = None
         self.token_expiry: Optional[float] = None
         self.token_acquired_time: Optional[float] = None
+        self.last_request_failures: list[dict[str, object]] = []
         self._load_cached_token()  # ← попробуем
         # Auth deferred to first use — authenticate() called from run.py via asyncio.to_thread
 
@@ -374,9 +375,11 @@ class DessAPI:
                     transport=transport,
                 )
             return data
-        except (DessAPIError, ValueError):
+        except (DessAPIError, ValueError) as exc:
+            self._record_request_failure(exc)
             raise
         except urllib.error.URLError as exc:
+            self._record_request_failure(exc)
             reason = exc.reason
             if isinstance(reason, TimeoutError) or isinstance(reason, socket.timeout):
                 raise DessTimeoutError(
@@ -396,24 +399,28 @@ class DessAPI:
                 transport=transport,
             ) from exc
         except TimeoutError as exc:
+            self._record_request_failure(exc)
             raise DessTimeoutError(
                 f"[{transport.upper()}] action={action} transport timeout",
                 action=action,
                 transport=transport,
             ) from exc
         except socket.timeout as exc:
+            self._record_request_failure(exc)
             raise DessTimeoutError(
                 f"[{transport.upper()}] action={action} transport timeout",
                 action=action,
                 transport=transport,
             ) from exc
         except json.JSONDecodeError as exc:
+            self._record_request_failure(exc)
             raise DessAPIError(
                 f"[{transport.upper()}] action={action} invalid JSON response",
                 action=action,
                 transport=transport,
             ) from exc
         except Exception as e:
+            self._record_request_failure(e)
             self.logger.error("[API] request error: %s", e,
                               extra={"type": "dess_api", "evt": "error"})
             raise DessAPIError(
@@ -421,6 +428,13 @@ class DessAPI:
                 action=action,
                 transport=transport,
             ) from e
+
+    def _record_request_failure(self, error: Exception) -> None:
+        code = getattr(error, "err", None)
+        self.last_request_failures.append({
+            "error_type": type(error).__name__,
+            "error_code": code if isinstance(code, int) and not isinstance(code, bool) else None,
+        })
 
     def _query_device_last_data_once(self) -> DeviceData:
         params = {
@@ -488,6 +502,7 @@ class DessAPI:
     # Публичные методы
     # ──────────────────────────────────────────────────────────
     def fetch_device_data(self) -> DeviceData:
+        self.last_request_failures = []
         try:
             self._ensure_authenticated()
             try:

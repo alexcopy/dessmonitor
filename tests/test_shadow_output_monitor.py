@@ -322,7 +322,7 @@ class ShadowOutputMonitorTests(unittest.TestCase):
         out = self._run_monitor_once(observer=observer, shadow=shadow, polls=3)
         self.assertEqual(out["api"].fetch_device_data.call_count, 3)  # one request per poll, unchanged
         self.assertEqual(observer.call_count, 3)
-        self.assertEqual(out["sleeps"], [60, 60, 60])  # default poll interval preserved
+        self.assertEqual(out["sleeps"], [300, 300, 300])  # real DESS polling cadence
         kwargs = observer.call_args.kwargs
         self.assertIsNotNone(kwargs["received_at"].utcoffset())
         self.assertEqual(kwargs["sun_times"], ("sun",))
@@ -392,7 +392,9 @@ class ShadowOutputMonitorTests(unittest.TestCase):
         self.assertEqual(out["api"].fetch_device_data.call_count, 10)
         self.assertEqual(recorder.responses, 10)
         self.assertEqual(recorder.repeats, 9)  # identical cached payloads
-        self.assertEqual(recorder.pending(), ())
+        (repeat,) = recorder.pending()
+        self.assertEqual(repeat.event_kind, "repeated_payload")
+        self.assertEqual(repeat.details["condition"], "repeated_identical_payload_not_an_outage")
 
 
 if __name__ == "__main__":

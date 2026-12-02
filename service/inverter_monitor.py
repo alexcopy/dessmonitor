@@ -9,9 +9,9 @@ from shared_state.shared_state import shared_state
 
 
 class InverterMonitor:
-    def __init__(self, dess_api: DessAPI, poll_sec: int = 60, solar_controller=None,
+    def __init__(self, dess_api: DessAPI, poll_sec: int = 300, solar_controller=None,
                  charge_controller=None, shadow_monitor=None, observation_observer=None,
-                 post_charge_observer=None, pre_control_observer=None):
+                 post_charge_observer=None, pre_control_observer=None, request_failure_observer=None):
         self.api      = dess_api
         self.interval = poll_sec
         self.logger   = InverterLogger()                  # файл + Loki
@@ -25,10 +25,12 @@ class InverterMonitor:
         self.post_charge_observer = post_charge_observer
         # Current-cycle settings readback, persisted before any control decision.
         self.pre_control_observer = pre_control_observer
+        self.request_failure_observer = request_failure_observer
         self._shadow_last_error_log = None
         self._observer_last_error_log = None
         self.clock = lambda: datetime.now(timezone.utc)
         self._post_charge_last_error_log = None
+        self._request_observer_last_error_log = None
 
     async def run(self) -> None:
         while not self._stop.is_set():
@@ -38,8 +40,19 @@ class InverterMonitor:
     async def run_once(self) -> None:
         """One observation cycle in production order (extracted for fake-transport tests)."""
         try:
-            dd = await asyncio.to_thread(self.api.fetch_device_data)
+            try:
+                dd = await asyncio.to_thread(self.api.fetch_device_data)
+            except Exception as fetch_exc:
+                reported = getattr(self.api, "last_request_failures", ())
+                errors = tuple(reported) if isinstance(reported, (list, tuple)) else ()
+                errors = errors or (fetch_exc,)
+                self._report_request_failures(errors, failed_at=self.clock(), telemetry_available=False)
+                raise
             received_at = self.clock()
+            reported = getattr(self.api, "last_request_failures", ())
+            errors = tuple(reported) if isinstance(reported, (list, tuple)) else ()
+            if errors:
+                self._report_request_failures(errors, failed_at=received_at, telemetry_available=True)
             self.last_data = dd
             self.logger.log(dd)                       # Inverter log
             self._process_business_metrics(dd)
@@ -108,6 +121,19 @@ class InverterMonitor:
             # отправим в Loki причину ошибки
             self.imp.warning("[INV_MON] fetch failed: %s", exc,
                              extra={"type": "inverter", "evt": "fetch_fail"})
+
+    def _report_request_failures(self, errors, *, failed_at, telemetry_available):
+        if self.request_failure_observer is None:
+            return
+        try:
+            self.request_failure_observer(errors, failed_at=failed_at,
+                                          telemetry_available=telemetry_available)
+        except Exception:
+            now = time.monotonic()
+            if (self._request_observer_last_error_log is None
+                    or now - self._request_observer_last_error_log >= 300):
+                self.imp.exception("[TELEMETRY] request-failure hand-off failed; monitoring continues")
+                self._request_observer_last_error_log = now
 
     def stop(self):
         self._stop.set()

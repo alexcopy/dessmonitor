@@ -9,8 +9,9 @@
     var summary24h = {};
     var currentDays = 1;
     var displayedDays = 0;
-    var GAP_MS = 60 * 60 * 1000;
     var REFRESH_MS = 60 * 1000;
+    var EXPECTED_POLL_MS = 5 * REFRESH_MS;
+    var GAP_MS = 3 * EXPECTED_POLL_MS;
     var loading = false;
     var hasData = false;
     var activeController = null;
@@ -61,6 +62,69 @@
         var cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
         return sortedRows(rows).filter(function (row) { return Date.parse(row.time) >= cutoff; });
     }
+    function detectTelemetryGaps(rows) {
+        var gaps = [], previous = null;
+        sortedRows(rows).forEach(function (row) {
+            var end = Date.parse(row.time);
+            if (previous && end - previous.end > GAP_MS) {
+                gaps.push({start: previous.time, end: row.time, startMs: previous.end, endMs: end,
+                    durationMs: end - previous.end});
+            }
+            previous = {time: row.time, end: end};
+        });
+        return gaps;
+    }
+    function exactGapTime(value) { return new Date(value).toISOString(); }
+    function formatGapDuration(milliseconds) {
+        var seconds = Math.max(0, Math.round(milliseconds / 1000));
+        var hours = Math.floor(seconds / 3600), minutes = Math.floor((seconds % 3600) / 60), rest = seconds % 60;
+        return (hours ? hours + ' h ' : '') + (minutes ? minutes + ' min ' : '') + rest + ' s';
+    }
+    function renderTelemetryGapSummary(gaps) {
+        var summary = document.getElementById('telemetryGapSummary');
+        var details = document.getElementById('telemetryGapDetails');
+        var list = document.getElementById('telemetryGapList');
+        if (summary) summary.textContent = gaps.length
+            ? 'No telemetry · ' + gaps.length + ' gap' + (gaps.length === 1 ? '' : 's') +
+                ' in this period (display threshold: 3 missed 5-minute polls).'
+            : 'No telemetry gaps in the selected period (display threshold: 3 missed 5-minute polls).';
+        if (details) details.hidden = !gaps.length;
+        if (!list) return;
+        list.replaceChildren();
+        gaps.forEach(function (gap, index) {
+            var item = document.createElement('li');
+            item.id = 'telemetry-gap-' + gap.startMs + '-' + index;
+            item.textContent = 'No telemetry · ' + exactGapTime(gap.start) + ' → ' + exactGapTime(gap.end) +
+                ' · ' + formatGapDuration(gap.durationMs) + ' · Cause unknown';
+            list.appendChild(item);
+        });
+    }
+
+    var telemetryGapPlugin = {
+        id: 'telemetryGaps',
+        beforeDatasetsDraw: function (chart, _args, options) {
+            var gaps = options && Array.isArray(options.gaps) ? options.gaps : [];
+            if (!gaps.length || !chart.chartArea || !chart.scales || !chart.scales.x) return;
+            var ctx = chart.ctx, area = chart.chartArea, x = chart.scales.x;
+            ctx.save();
+            gaps.forEach(function (gap) {
+                var left = Math.max(area.left, x.getPixelForValue(gap.startMs));
+                var right = Math.min(area.right, x.getPixelForValue(gap.endMs));
+                if (right < area.left || left > area.right) return;
+                ctx.fillStyle = 'rgba(239, 83, 80, 0.10)';
+                ctx.fillRect(left, area.top, Math.max(1, right - left), area.bottom - area.top);
+                ctx.strokeStyle = 'rgba(239, 83, 80, 0.75)';
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath(); ctx.moveTo(left, area.top); ctx.lineTo(left, area.bottom);
+                ctx.moveTo(right, area.top); ctx.lineTo(right, area.bottom); ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = '#ff8a80';
+                ctx.font = '10px sans-serif';
+                ctx.fillText('No telemetry', Math.min(Math.max(left + 3, area.left + 2), area.right - 78), area.top + 12);
+            });
+            ctx.restore();
+        }
+    };
 
     /* Historical significant events compare against the last recorded event. */
     function buildSignificantEvents(rows, days) {
@@ -246,15 +310,21 @@
             charts[key] = new Chart(canvas, config);
         }
     }
-    function withGaps(rows, key) {
-        var points = [], previous = null;
+    function pointsWithGaps(rows, valueForRow, gaps) {
+        var points = [], previous = null, gapEndTimes = Object.create(null);
+        (gaps || []).forEach(function (gap) { gapEndTimes[gap.endMs] = gap.startMs; });
         rows.forEach(function (row) {
             var x = Date.parse(row.time);
-            if (previous !== null && x - previous > GAP_MS) points.push({ x: previous + 1, y: null });
-            points.push({ x: x, y: row[key] == null ? null : row[key] });
+            if (previous !== null && Object.prototype.hasOwnProperty.call(gapEndTimes, x)) {
+                points.push({ x: gapEndTimes[x] + 1, y: null });
+            }
+            points.push({ x: x, y: valueForRow(row) });
             previous = x;
         });
         return points;
+    }
+    function withGaps(rows, key, gaps) {
+        return pointsWithGaps(rows, function (row) { return row[key] == null ? null : row[key]; }, gaps);
     }
     var TICK_OPTS = {
         maxTicksLimit: 7,
@@ -266,7 +336,7 @@
         return { type: 'linear', min: Date.now() - days * 24 * 60 * 60 * 1000, max: Date.now(), ticks: TICK_OPTS };
     }
 
-    function renderOutputChart(rows, days) {
+    function renderOutputChart(rows, days, gaps) {
         var canvas = document.getElementById('outputChart');
         if (!canvas) return;
         var data = rowsForDays(rows, days), states = {};
@@ -277,20 +347,21 @@
             }
         });
         var labels = Object.keys(states);
-        var modePoints = data.map(function (row) {
+        var modePoints = pointsWithGaps(data, function (row) {
             var mode = row.working_mode == null ? null : String(row.working_mode);
-            return { x: Date.parse(row.time), y: Object.prototype.hasOwnProperty.call(states, mode) ? states[mode] : null };
-        });
+            return Object.prototype.hasOwnProperty.call(states, mode) ? states[mode] : null;
+        }, gaps);
         var transitionPoints = transitionsForDays(days).map(function (transition) {
             return { x: Date.parse(transition.observed_at), y: Object.prototype.hasOwnProperty.call(states, transition.to_mode) ? states[transition.to_mode] : null };
         });
         var config = {
             type: 'line',
             data: { datasets: [
-                { label: 'Battery voltage (V)', data: withGaps(data, 'battery_voltage'), yAxisID: 'voltage', borderColor: '#26a69a', pointRadius: 0, borderWidth: 2, spanGaps: false, tension: 0 },
+                { label: 'Battery voltage (V)', data: withGaps(data, 'battery_voltage', gaps), yAxisID: 'voltage', borderColor: '#26a69a', pointRadius: 0, borderWidth: 2, spanGaps: false, tension: 0 },
                 { label: 'Output mode', data: modePoints, yAxisID: 'mode', borderColor: '#ffca28', pointRadius: 0, borderWidth: 2, spanGaps: false, stepped: true, tension: 0 },
                 { label: 'Observed transition', data: transitionPoints, yAxisID: 'mode', borderColor: '#ef5350', backgroundColor: '#ef5350', pointRadius: 5, pointHoverRadius: 7, showLine: false, pointStyle: 'triangle' }
             ]},
+            plugins: [telemetryGapPlugin],
             options: {
                 responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', intersect: false },
                 scales: {
@@ -298,7 +369,7 @@
                     voltage: { type: 'linear', position: 'left', title: { display: true, text: 'Battery voltage (V)' } },
                     mode: { type: 'linear', position: 'right', min: -0.5, max: Math.max(0.5, labels.length - 0.5), grid: { drawOnChartArea: false }, ticks: { stepSize: 1, callback: function (value) { return labels[value] || ''; } }, title: { display: true, text: 'Output mode' } }
                 },
-                plugins: { tooltip: { callbacks: {
+                plugins: { telemetryGaps: {gaps: gaps}, tooltip: { callbacks: {
                     title: function (items) { return items.length ? fmtDTFull(items[0].raw.x) : ''; },
                     label: function (context) {
                         if (context.dataset.label === 'Observed transition') return 'Observed transition';
@@ -311,44 +382,45 @@
         updateChart('output', canvas, config);
     }
 
-    function renderPvChart(rows, days) {
+    function renderPvChart(rows, days, gaps) {
         var canvas = document.getElementById('pvChart');
         if (!canvas) return;
         var data = rowsForDays(rows, days);
         var config = {
             type: 'line',
-            data: { datasets: [{ label: 'PV power (W)', data: withGaps(data, 'pv_power_w'), borderColor: '#42a5f5', backgroundColor: 'rgba(66,165,245,0.10)', pointRadius: 0, borderWidth: 2, spanGaps: false, tension: 0, fill: true }] },
-            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', intersect: false }, scales: { x: xScale(days), y: { beginAtZero: true, title: { display: true, text: 'PV power (W)' } } }, plugins: { tooltip: { callbacks: { title: function (items) { return items.length ? fmtDTFull(items[0].raw.x) : ''; } } } } }
+            data: { datasets: [{ label: 'PV power (W)', data: withGaps(data, 'pv_power_w', gaps), borderColor: '#42a5f5', backgroundColor: 'rgba(66,165,245,0.10)', pointRadius: 0, borderWidth: 2, spanGaps: false, tension: 0, fill: true }] },
+            plugins: [telemetryGapPlugin],
+            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', intersect: false }, scales: { x: xScale(days), y: { beginAtZero: true, title: { display: true, text: 'PV power (W)' } } }, plugins: { telemetryGaps: {gaps: gaps}, tooltip: { callbacks: { title: function (items) { return items.length ? fmtDTFull(items[0].raw.x) : ''; } } } } }
         };
         updateChart('pv', canvas, config);
     }
 
-    function renderSourceChart(rows, days) {
+    function renderSourceChart(rows, days, gaps) {
         var canvas = document.getElementById('sourceChart');
         if (!canvas) return;
         var states = { solar_only: 0, solar_priority: 1, solar_and_mains: 2 };
         var labels = ['Solar only', 'Solar priority', 'Solar + mains'];
-        var data = rowsForDays(rows, days), points = [], previous = null;
-        data.forEach(function (row) {
-            var x = Date.parse(row.time);
-            if (previous !== null && x - previous > GAP_MS) points.push({ x: previous + 1, y: null });
-            points.push({ x: x, y: Object.prototype.hasOwnProperty.call(states, row.charger_priority) ? states[row.charger_priority] : null });
-            previous = x;
-        });
+        var data = rowsForDays(rows, days);
+        var points = pointsWithGaps(data, function (row) {
+            return Object.prototype.hasOwnProperty.call(states, row.charger_priority) ? states[row.charger_priority] : null;
+        }, gaps);
         var config = {
             type: 'line',
             data: { datasets: [{ label: 'Charger source', data: points, borderColor: '#ab47bc', stepped: true, pointRadius: 0, spanGaps: false }] },
-            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', intersect: false }, scales: { x: xScale(days), y: { min: -0.5, max: 2.5, ticks: { stepSize: 1, callback: function (value) { return labels[value] || ''; } } } }, plugins: { tooltip: { callbacks: { title: function (items) { return items.length ? fmtDTFull(items[0].raw.x) : ''; }, label: function (context) { return 'Charger source: ' + (labels[context.raw.y] || '—'); } } } } }
+            plugins: [telemetryGapPlugin],
+            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', intersect: false }, scales: { x: xScale(days), y: { min: -0.5, max: 2.5, ticks: { stepSize: 1, callback: function (value) { return labels[value] || ''; } } } }, plugins: { telemetryGaps: {gaps: gaps}, tooltip: { callbacks: { title: function (items) { return items.length ? fmtDTFull(items[0].raw.x) : ''; }, label: function (context) { return 'Charger source: ' + (labels[context.raw.y] || '—'); } } } } }
         };
         updateChart('source', canvas, config);
     }
 
     function renderAll(days) {
+        var gaps = detectTelemetryGaps(rowsForDays(allObservations, days));
+        renderTelemetryGapSummary(gaps);
         renderTransitions(transitionsForDays(days));
         renderSignificantEvents(buildSignificantEvents(allObservations, days));
-        renderOutputChart(allObservations, days);
-        renderPvChart(allObservations, days);
-        renderSourceChart(allObservations, days);
+        renderOutputChart(allObservations, days, gaps);
+        renderPvChart(allObservations, days, gaps);
+        renderSourceChart(allObservations, days, gaps);
         setText('solarRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('gridRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('sourceRangeLabel', days === 1 ? '24h' : days + ' days');

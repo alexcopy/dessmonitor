@@ -132,6 +132,9 @@ class InverterStateObserver:
         self.current: StateObservation | None = None       # this cycle's readback
         self.current_persisted = False
         self.current_external_changes: tuple[str, ...] = ()
+        self.current_measurement_fresh = False
+        self._current_source_received_at: datetime | None = None
+        self._current_measurement_at: datetime | None = None
         # A charger value set externally (phone app) is respected: no
         # discretionary write may revert it until the readback changes again.
         self.external_charger_value: str | None = None
@@ -270,10 +273,26 @@ class InverterStateObserver:
     async def record_cycle(self, *, data: Any, charger_value: object, output_value: object,
                            received_at: datetime, measured_at: datetime | None,
                            desired_charger: str | None, trial_active: bool,
-                           always_persist: bool = False) -> CycleObservation:
+                           always_persist: bool = False,
+                           source_received_at: datetime | None = None) -> CycleObservation:
         """Classify this tick's readbacks and persist when due (or always, pre-control)."""
         await self._load_latest()
         now = _utc(received_at) or _utc(self.clock())
+        source_at = _utc(source_received_at) or now
+        measured = _utc(measured_at)
+        latest_measured = _utc(self._latest_persisted.device_measured_at) if self._latest_persisted else None
+        same_source_observation = (source_at is not None and source_at == self._current_source_received_at
+                                   and measured == self._current_measurement_at)
+        self.current_measurement_fresh = bool(
+            measured is not None and (
+                (same_source_observation and self.current_measurement_fresh)
+                or latest_measured is None or measured > latest_measured))
+        self._current_source_received_at = source_at
+        self._current_measurement_at = measured
+        # Preserve the reported device timestamp even when it is repeated.
+        # Freshness is carried separately in current_measurement_fresh; clearing
+        # it here would erase the comparison baseline after a command readback.
+        measured_at = measured
         charger, output = _charger_mode(charger_value), _output(output_value)
         if charger is None or output is None:
             failed = self._build("READBACK_FAILED", received_at=now, charger_value=charger_value,
@@ -320,7 +339,7 @@ class InverterStateObserver:
         return await self.record_cycle(data=data, charger_value=charger_value, output_value=output_value,
                                        received_at=received, measured_at=measured_at,
                                        desired_charger=desired_charger, trial_active=trial_active,
-                                       always_persist=True)
+                                       always_persist=True, source_received_at=received_at)
 
     async def capture(self, kind: str, *, data: Any = None, command_id: str | None = None,
                       measured_at: datetime | None = None) -> StateObservation | None:

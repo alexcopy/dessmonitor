@@ -3,7 +3,8 @@
 import statistics
 from typing import Any
 
-OBSERVED_TELEMETRY_GAP_SECONDS = 60 * 60
+# Display/diagnostic continuity only. Control and safety thresholds live elsewhere.
+OBSERVED_TELEMETRY_GAP_SECONDS = 3 * 5 * 60
 _KNOWN_MODES = frozenset(('Line Mode', 'Battery Mode', 'PV Mode', 'Power Saving Mode',
                           'Standby Mode', 'Bypass Mode', 'Fault Mode', 'Invert Mode'))
 

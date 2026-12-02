@@ -150,7 +150,12 @@
     var KIND_LABELS = {
         mode_transition: "Observed mode change",
         significant_payload_change: "Significant change",
-        checkpoint: "Checkpoint"
+        checkpoint: "Checkpoint",
+        telemetry_interruption: "Telemetry interruption",
+        telemetry_recovery: "Telemetry recovery",
+        dess_api_request_failure: "DESS API request failure",
+        database_persistence_failure: "Database persistence failure",
+        repeated_payload: "Repeated identical payload"
     };
 
     function utc(iso) {
@@ -185,6 +190,25 @@
     }
 
     function changedText(ev) {
+        if (ev.event_kind === "telemetry_interruption") {
+            return "No telemetry after " + utc(ev.gap_start_at) + " · detected " + utc(ev.detected_at) +
+                " · " + String(ev.cause || "Cause unknown");
+        }
+        if (ev.event_kind === "telemetry_recovery") {
+            return "No telemetry " + utc(ev.gap_start_at) + " → " + utc(ev.gap_end_at) + " · " +
+                String(ev.duration_seconds == null ? "duration unavailable" : Math.round(ev.duration_seconds) + " s") +
+                " · " + String(ev.cause || "Cause unknown");
+        }
+        if (ev.event_kind === "dess_api_request_failure") {
+            return "Observed request failure" + (ev.error_type ? " · " + String(ev.error_type) : "") +
+                (ev.error_code == null ? "" : " · code " + String(ev.error_code));
+        }
+        if (ev.event_kind === "database_persistence_failure") {
+            return "Observed persistence failure" + (ev.error_type ? " · " + String(ev.error_type) : "");
+        }
+        if (ev.event_kind === "repeated_payload") {
+            return "Repeated identical payload · data-quality condition, not an outage";
+        }
         if (ev.event_kind === "checkpoint") {
             if (ev.payload_changed_since_last_checkpoint === true) return "payload changed since last checkpoint";
             if (ev.payload_changed_since_last_checkpoint === false) return "repeated payload";

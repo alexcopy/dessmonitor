@@ -107,6 +107,8 @@
 
 /* Panels and timeline */
 .adl-panel { margin-bottom:.9rem; padding:.95rem 1.25rem 1rem; background:var(--surface); border:1px solid var(--border); border-radius:12px; }
+.adl-telemetry-event-link { margin-left:.6rem; color:var(--teal); font-size:.78rem; }
+.adl-telemetry-events { overflow-wrap:anywhere; }
 .adl-panel-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.3rem 1rem; margin-bottom:.45rem; }
 .adl-panel-head .adl-dim { font-size:.78rem; }
 .adl-timeline, .adl-event-log, .adl-reasons { margin:0; padding:0; list-style:none; }
@@ -258,6 +260,16 @@
 <p class="adl-note">Every returned Journal v2 event, newest first and uncondensed, with its original timestamp and payload.</p>
 <ol id="journal-raw-events" class="adl-event-log"></ol>
 </details>
+</section>
+
+<section class="adl-panel" id="telemetry-connection-events" aria-labelledby="telemetry-connection-heading">
+<div class="adl-panel-head">
+<h2 id="telemetry-connection-heading" class="adl-section-title">Telemetry &amp; Connection Events</h2>
+<span class="adl-dim" id="telemetry-connection-count"></span>
+</div>
+<p class="adl-note" id="telemetry-connection-status" role="status" aria-live="polite">Loading telemetry events…</p>
+<ol id="telemetry-connection-body" class="adl-timeline" aria-label="Telemetry interruptions and data-quality events"></ol>
+<a class="adl-telemetry-event-link" href="/controls#telemetryGapSummary">View correlated gaps on Controls charts</a>
 </section>
 
 <details class="adl-disclosure" id="technical-details">

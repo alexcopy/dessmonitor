@@ -168,6 +168,27 @@
                 <div class="dm-gauge-pct" id="socPct">—</div>
                 <div class="dm-gauge-sublabel">LiFePO4 24V</div>
             </div>
+
+            <section class="dm-inverter-operating-status" aria-label="Inverter operating status">
+                <div class="dm-inverter-status-field">
+                    <div class="dm-inverter-status-label">Power source</div>
+                    <div class="dm-inverter-status-value" id="inv-power-source">Unknown</div>
+                    <div class="dm-inverter-status-meta" id="inv-power-source-meta">Unavailable</div>
+                </div>
+                <div class="dm-inverter-status-field">
+                    <div class="dm-inverter-status-label">Output priority</div>
+                    <div class="dm-inverter-status-value" id="inv-output-priority">Unknown</div>
+                    <div class="dm-inverter-status-meta" id="inv-output-priority-meta">Unavailable</div>
+                </div>
+                <div class="dm-inverter-status-field">
+                    <div class="dm-inverter-status-label">Charger source</div>
+                    <div class="dm-inverter-status-value" id="inv-charger-source">Unknown</div>
+                    <div class="dm-inverter-status-meta" id="inv-charger-source-meta">Unavailable</div>
+                </div>
+                <div class="dm-inverter-status-warning is-hidden" id="inv-grid-sbu-warning" role="status">
+                    &#9888; Warning: Solar + mains charging is reported while Output Priority is SBU.
+                </div>
+            </section>
         </div>
 
         <div id="overload-banner" class="dm-overload-banner dm-hidden"></div>

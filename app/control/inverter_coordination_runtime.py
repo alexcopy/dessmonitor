@@ -133,7 +133,7 @@ def attach_utility_charge_gate(charge_controller: Any, utility_runtime: Any,
 
 def make_runtime_observers(*, wiring: CoordinationWiring, telemetry_recorder: Any, winter_diagnostics: Any,
                            utility_runtime: Any | None, state: MutableMapping[str, Any], logger: Any):
-    """The two InverterMonitor callbacks used by run.py (shared with tests)."""
+    """Read-only telemetry and coordination callbacks for InverterMonitor."""
     import time
     error_logged_at: list[float] = []
 
@@ -157,6 +157,11 @@ def make_runtime_observers(*, wiring: CoordinationWiring, telemetry_recorder: An
                 logger.exception("[WINTER_DIAG] evaluation failed; monitoring continues")
                 error_logged_at[:] = [now_mono]
 
+    def observe_dess_request_failures(failures: Any, *, failed_at: datetime,
+                                      telemetry_available: bool) -> None:
+        telemetry_recorder.note_dess_request_failures(
+            failures, failed_at=failed_at, telemetry_available=telemetry_available)
+
     async def observe_post_charge(dd: Any, *, received_at: datetime, evaluated_at: datetime) -> None:
         """Attach post-charge runtime status to the exact already-recorded response."""
         if utility_runtime is not None:
@@ -176,7 +181,7 @@ def make_runtime_observers(*, wiring: CoordinationWiring, telemetry_recorder: An
             await utility_runtime.pre_control(dd, received_at=received_at,
                                               policy_status=state.get("charge_policy_status"))
 
-    return observe_dess_response, observe_post_charge, observe_pre_control
+    return observe_dess_response, observe_post_charge, observe_pre_control, observe_dess_request_failures
 
 
 __all__ = ["CoordinationWiring", "attach_utility_charge_gate", "make_runtime_observers",

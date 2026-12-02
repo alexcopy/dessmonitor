@@ -173,11 +173,15 @@ async def inverter_metrics(database_url):
 
 
 async def telemetry_events(database_url):
-    """Bounded Task 0079 telemetry events. Legacy rows without event_kind are excluded."""
+    """Bounded read-only telemetry, interruption and data-quality events."""
     return await _fetch(database_url, """
                 SELECT time, from_mode, to_mode, battery_soc, metadata
                 FROM power_mode_events
-                WHERE metadata->>'event_kind' IN ('mode_transition', 'significant_payload_change', 'checkpoint')
+                WHERE metadata->>'event_kind' IN (
+                    'mode_transition', 'significant_payload_change', 'checkpoint',
+                    'telemetry_interruption', 'telemetry_recovery',
+                    'dess_api_request_failure', 'database_persistence_failure', 'repeated_payload'
+                )
                 ORDER BY time DESC
                 LIMIT 100
             """, command_timeout=10)

@@ -3,8 +3,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from app.api import DeviceData
+from app.api import DessAPI, DessTimeoutError, DeviceData
 from app.control import adaptive_telemetry as at
 from app.control.adaptive_telemetry import AdaptiveTelemetryRecorder
 
@@ -47,12 +48,13 @@ class ClassificationTests(unittest.TestCase):
         events = [e for e in rec.pending() if e.event_kind == "mode_transition"]
         self.assertEqual([(e.from_mode, e.to_mode) for e in events],
                          [("Line Mode", "Invert Mode"), ("Invert Mode", "Line Mode")])
+        self.assertEqual(events[0].details["cause"], "Cause unknown")
         self.assertEqual(rec.checkpoints, 0)
         self.assertEqual(events[0].receipt_at, T0 + timedelta(minutes=2))
         self.assertEqual(events[0].previous_receipt_at, T0 + timedelta(minutes=1))
         self.assertEqual(events[0].changed_fields[0], "working_mode")
 
-    def test_identical_cached_responses_are_repeats_without_events_or_verification(self):
+    def test_identical_cached_responses_emit_one_quality_event_without_an_outage(self):
         rec = recorder()
         cached = dd()
         for i in range(50):
@@ -60,16 +62,20 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(rec.responses, 50)
         self.assertEqual(rec.repeats, 49)
         self.assertEqual(rec.changed_payloads, 0)
-        self.assertEqual(rec.pending(), ())
+        (repeat_event,) = rec.pending()
+        self.assertEqual(repeat_event.event_kind, "repeated_payload")
+        self.assertEqual(repeat_event.details["condition"], "repeated_identical_payload_not_an_outage")
+        self.assertEqual(repeat_event.details["repeat_count"], 1)
+        self.assertEqual(sum(e.event_kind == "telemetry_interruption" for e in rec.pending()), 0)
         self.assertEqual(rec.verified_independent_observations, 0)
         self.assertEqual(rec.statistics(T0)["repeat_ratio"], 0.98)
 
     def test_two_significant_changes_between_checkpoints_both_queue(self):
         rec = recorder()
         rec.observe(dd(), received_at=T0)
-        rec.observe(dd(timestamp="b", pv_total_power=420.0), received_at=T0 + timedelta(minutes=5))
+        rec.observe(dd(timestamp="b", pv_total_power=420.0), received_at=T0 + timedelta(minutes=1))
         rec.observe(dd(timestamp="c", pv_total_power=420.0, battery_voltage=27.1),
-                    received_at=T0 + timedelta(minutes=10))
+                    received_at=T0 + timedelta(minutes=2))
         events = rec.pending()
         self.assertEqual([e.event_kind for e in events], ["significant_payload_change"] * 2)
         self.assertEqual(events[0].changed_fields, ("pv_power_w",))
@@ -154,7 +160,7 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(set(meta), {"event_id", "event_kind", "changed_fields", "quantized_values", "receipt_at",
                                      "previous_receipt_at", "collected_at", "measurement_time",
                                      "timestamp_quality", "sample_continuity", "verified_observation",
-                                     "payload_fingerprint"})
+                                     "payload_fingerprint", "cause"})
         self.assertNotIn("secret-raw", str(meta))
         self.assertLessEqual(len(meta["quantized_values"]), len(at.PERSISTENCE_NOISE_BINS))
 
@@ -163,6 +169,12 @@ class ProvenanceTests(unittest.TestCase):
         rec.observe(dd(), received_at=T0)
         rec.observe(dd(working_state="Invert Mode"), received_at=T0 + timedelta(minutes=30))
         self.assertEqual(rec.pending()[0].sample_continuity, "gap")
+
+    def test_exact_fifteen_minute_dess_spacing_is_not_a_sample_gap(self):
+        rec = recorder()
+        rec.observe(dd(), received_at=T0)
+        rec.observe(dd(working_state="Invert Mode", timestamp="new"), received_at=T0 + timedelta(minutes=15))
+        self.assertEqual(rec.pending()[0].sample_continuity, "contiguous")
 
     def test_naive_receipt_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -174,6 +186,105 @@ class ProvenanceTests(unittest.TestCase):
         rec.observe(SimpleNamespace(working_state="Invert Mode", battery_voltage=26.0),
                     received_at=T0 + timedelta(minutes=1))
         self.assertEqual(rec.mode_transitions, 1)
+
+
+class TelemetryIncidentTests(unittest.TestCase):
+    def test_actual_fake_dess_failure_is_recorded_without_raw_error_text(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"err":2,"desc":"synthetic timeout"}'
+
+        api = DessAPI.__new__(DessAPI)
+        api.token = "synthetic-token"
+        api.secret = "synthetic-secret"
+        api.last_request_failures = []
+        api.logger = Mock()
+        api._build_action_pairs = lambda _params: [("action", "queryDeviceLastData")]
+        api._serialize_action_pairs = lambda _pairs: "&action=queryDeviceLastData"
+        api._generate_sign = lambda _action, use_password: ("signature", "salt")
+        with patch("app.api.urllib.request.urlopen", return_value=Response()) as request:
+            with self.assertRaises(DessTimeoutError):
+                api._do_api_request({"action": "queryDeviceLastData"})
+        request.assert_called_once()
+        self.assertEqual(api.last_request_failures,
+                         [{"error_type": "DessTimeoutError", "error_code": 2}])
+        self.assertNotIn("synthetic timeout", str(api.last_request_failures))
+
+    def test_three_failed_polls_emit_one_interruption_and_success_emits_one_recovery(self):
+        rec = recorder()
+        rec.observe(dd(), received_at=T0)
+        for minute in (5, 10, 15):
+            rec.note_dess_request_failures(
+                [{"error_type": "TimeoutError"}], failed_at=T0 + timedelta(minutes=minute),
+                telemetry_available=False)
+        events = rec.pending()
+        self.assertEqual(sum(e.event_kind == "dess_api_request_failure" for e in events), 3)
+        self.assertEqual(sum(e.event_kind == "telemetry_interruption" for e in events), 1)
+        interrupted = next(e for e in events if e.event_kind == "telemetry_interruption")
+        self.assertEqual(interrupted.details["gap_start_at"], T0.isoformat())
+        self.assertEqual(interrupted.details["cause"], "DESS API request failure")
+        rec.observe(dd(timestamp="recovered"), received_at=T0 + timedelta(minutes=20))
+        events = rec.pending()
+        recovery = [e for e in events if e.event_kind == "telemetry_recovery"]
+        self.assertEqual(len(recovery), 1)
+        self.assertEqual(recovery[0].details["incident_id"], interrupted.details["incident_id"])
+        self.assertEqual(recovery[0].details["gap_end_at"], (T0 + timedelta(minutes=20)).isoformat())
+        self.assertEqual(recovery[0].details["duration_seconds"], 1200)
+        self.assertEqual(recovery[0].details["recovery_response_quality"], "changed_dess_payload")
+
+    def test_cached_success_is_a_connection_recovery_but_not_a_new_measurement(self):
+        rec = recorder()
+        cached = dd()
+        rec.observe(cached, received_at=T0)
+        for minute in (5, 10, 15):
+            rec.note_dess_request_failures([{"error_type": "TimeoutError"}],
+                                           failed_at=T0 + timedelta(minutes=minute),
+                                           telemetry_available=False)
+        rec.observe(cached, received_at=T0 + timedelta(minutes=20))
+        events = rec.pending()
+        self.assertEqual(sum(e.event_kind == "telemetry_interruption" for e in events), 1)
+        self.assertEqual(sum(e.event_kind == "telemetry_recovery" for e in events), 1)
+        self.assertEqual(sum(e.event_kind == "repeated_payload" for e in events), 1)
+        recovery = next(e for e in events if e.event_kind == "telemetry_recovery")
+        self.assertEqual(recovery.details["recovery_response_quality"],
+                         "repeated_identical_payload_not_new_measurement")
+        self.assertEqual(rec.verified_independent_observations, 0)
+
+    def test_sparse_database_checkpoints_after_restart_do_not_create_communication_outage(self):
+        restarted = recorder()
+        restarted.observe(dd(), received_at=T0 + timedelta(minutes=5))
+        restarted.observe(dd(working_state="Invert Mode", timestamp="new"),
+                          received_at=T0 + timedelta(minutes=20))
+        events = restarted.pending()
+        self.assertEqual([e.event_kind for e in events], ["mode_transition"])
+        self.assertEqual(events[0].sample_continuity, "contiguous")
+        self.assertEqual(events[0].details["cause"], "Cause unknown")
+
+    def test_observed_request_failure_with_fallback_data_does_not_open_gap(self):
+        rec = recorder()
+        rec.observe(dd(), received_at=T0)
+        rec.note_dess_request_failures(
+            [{"error_type": "DessAPIError", "error_code": 502}],
+            failed_at=T0 + timedelta(minutes=1), telemetry_available=True)
+        self.assertEqual([e.event_kind for e in rec.pending()], ["dess_api_request_failure"])
+        self.assertTrue(rec.pending()[0].details["telemetry_available"])
+
+    def test_database_failure_is_deduplicated_until_recovery(self):
+        rec = recorder()
+        rec.note_database_persistence_failure(failed_at=T0, error_type="ConnectionError")
+        rec.note_database_persistence_failure(failed_at=T0 + timedelta(seconds=30), error_type="ConnectionError")
+        self.assertEqual(sum(e.event_kind == "database_persistence_failure" for e in rec.pending()), 1)
+        rec.note_database_persistence_recovered()
+        rec.note_database_persistence_failure(failed_at=T0 + timedelta(minutes=1), error_type="TimeoutError")
+        failures = [e for e in rec.pending() if e.event_kind == "database_persistence_failure"]
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(failures[-1].details["error_type"], "TimeoutError")
 
 
 class ScheduleTests(unittest.TestCase):

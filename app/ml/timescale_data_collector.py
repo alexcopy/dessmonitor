@@ -13,7 +13,7 @@ from typing import Dict, Any, Optional, Literal
 from enum import Enum
 import json
 
-from app.control.adaptive_telemetry import AdaptiveTelemetryRecorder, MAX_WRITE_BATCH
+from app.control.adaptive_telemetry import AdaptiveTelemetryRecorder, EXPECTED_POLL_SECONDS, MAX_WRITE_BATCH
 
 # Back-off after a failed telemetry-event write; events stay in the bounded queue.
 PERSIST_RETRY_SECONDS = 30
@@ -33,7 +33,7 @@ LOOP_FAULT_LOG_INTERVAL_SECONDS = 300.0
 LOOP_RETRY_EXPONENT_CAP = 30
 CONNECTION_CHECK_TIMEOUT_SECONDS = 10.0
 # With the recorder the loop wakes this often to flush observed changes; it
-# performs no DESS request (DESS polling stays in InverterMonitor, 60 s).
+# performs no DESS request (DESS polling follows the 5-minute device cadence).
 EVENT_FLUSH_INTERVAL_SECONDS = 1.0
 
 _PME_INSERT = """INSERT INTO power_mode_events
@@ -41,6 +41,7 @@ _PME_INSERT = """INSERT INTO power_mode_events
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (time) DO NOTHING"""
 _PME_EVENT_ID_AT = "SELECT metadata->>'event_id' FROM power_mode_events WHERE time = $1"
+_PME_STABLE_EVENT_ID = "SELECT time FROM power_mode_events WHERE metadata->>'event_id' = $1 LIMIT 1"
 _EVENT_METRICS_INSERT = """INSERT INTO inverter_metrics (
                  time, battery_voltage, battery_soc,
                  battery_current_dis, battery_current_chg,
@@ -153,7 +154,6 @@ class TimescaleDataCollector:
         self._mode_change_count = 0
         self._switching_detected_at = None
         self._last_weather_write: float = 0.0  # throttle weather writes
-        self._charge_detail_until: float = 0.0
         self.telemetry_recorder = telemetry_recorder
         self._last_event_time: datetime | None = None
         self._persist_retry_at: float = 0.0
@@ -208,6 +208,9 @@ class TimescaleDataCollector:
         its key). Raises EventPersistenceUnverified otherwise.
         """
         needs_metrics = event.event_kind != "checkpoint" and bool(event.metrics)
+        if event.event_kind in ("telemetry_interruption", "telemetry_recovery"):
+            if await conn.fetchval(_PME_STABLE_EVENT_ID, event.event_id) is not None:
+                return "existing"
         for _attempt in range(EVENT_KEY_COLLISION_ATTEMPTS):
             key = self._event_key(event)
             try:
@@ -295,6 +298,8 @@ class TimescaleDataCollector:
             recorder.release_write()
             self._prune_event_keys()
             recorder.persistence_status = "degraded"
+            recorder.note_database_persistence_failure(
+                failed_at=datetime.now(timezone.utc), error_type=type(exc).__name__)
             self.persist_failures += 1
             self.last_persist_outcome = "failed"
             self.last_persist_error = type(exc).__name__
@@ -307,6 +312,7 @@ class TimescaleDataCollector:
         written = recorder.acknowledge(handled, reconciled=reconciled)
         self._prune_event_keys()
         recorder.persistence_status = "available"
+        recorder.note_database_persistence_recovered()
         recorder.last_persisted_at = self._last_event_time
         self.last_persist_outcome = "written"
         self.last_persist_error = None
@@ -345,6 +351,9 @@ class TimescaleDataCollector:
 
         except Exception as e:
             logger.error(f"❌ Failed to initialize TimescaleDB: {e}")
+            if self.telemetry_recorder is not None:
+                self.telemetry_recorder.note_database_persistence_failure(
+                    failed_at=datetime.now(timezone.utc), error_type=type(e).__name__)
             # Do not keep a half-initialised pool: a retry starts cleanly and
             # persist_pending_events() keeps reporting "unavailable" meanwhile.
             pool, self.pool = self.pool, None
@@ -978,11 +987,19 @@ class TimescaleDataCollector:
             if inserted_rows(status) != 1:
                 # A zero-row (conflicting) or unrecognised result is not a stored checkpoint.
                 logger.warning("[TS] inverter_metrics checkpoint not stored (%s)", status)
+                if self.telemetry_recorder is not None:
+                    self.telemetry_recorder.note_database_persistence_failure(
+                        failed_at=datetime.now(timezone.utc), error_type="InverterMetricsInsertUnconfirmed")
                 return False
             logger.debug("[TS] inverter_metrics written at %s", timestamp)
+            if self.telemetry_recorder is not None:
+                self.telemetry_recorder.note_database_persistence_recovered()
             return True
         except Exception as exc:
             logger.warning("[TS] inverter_metrics insert failed: %s", exc)
+            if self.telemetry_recorder is not None:
+                self.telemetry_recorder.note_database_persistence_failure(
+                    failed_at=datetime.now(timezone.utc), error_type=type(exc).__name__)
             return False
 
     async def _collect_device_energy_counters(self, timestamp: datetime, devices) -> None:
@@ -1197,21 +1214,11 @@ class TimescaleDataCollector:
             }
 
     def get_current_interval(self) -> int:
-        """Получить текущий интервал сбора данных (секунды).
-        Persist active charging and its 10-minute grace window every minute.
-        Otherwise preserve the existing adaptive intervals.
-        """
+        """Return a collection interval no faster than the DESS measurement cadence."""
         from shared_state.shared_state import shared_state
-        now = time.monotonic()
-        charge_current = shared_state.get("battery_current_chg")
-        if shared_state.get("charger_priority") == "solar_and_mains" or (
-            isinstance(charge_current, (int, float)) and charge_current > 0
-        ):
-            self._charge_detail_until = now + 600
-        if now < self._charge_detail_until:
-            return 60
         if self._current_mode is PowerMode.SWITCHING:
-            base = self.intervals[PowerMode.SWITCHING]
+            base = max(self.intervals[PowerMode.SWITCHING], EXPECTED_POLL_SECONDS) \
+                if self.telemetry_recorder is not None else self.intervals[PowerMode.SWITCHING]
         elif self.telemetry_recorder is not None:
             # Observed DESS mode + validated sun-times only; the sunrise_hour/
             # sunset_hour heuristic cannot select the 900 s branch.
@@ -1221,9 +1228,11 @@ class TimescaleDataCollector:
         if self._current_mode == PowerMode.GRID:
             v = shared_state.get("battery_voltage")
             if v is not None:
-                if v < 25.0:
+                if self.telemetry_recorder is not None and v < 25.5:
+                    return min(base, EXPECTED_POLL_SECONDS)
+                if self.telemetry_recorder is None and v < 25.0:
                     return 60    # critical — every minute
-                elif v < 25.5:
+                elif self.telemetry_recorder is None and v < 25.5:
                     return min(base, 300)   # approaching threshold — never lengthened
         return base
 
@@ -1346,8 +1355,9 @@ def _safe_interval(collector: TimescaleDataCollector) -> float:
     try:
         return collector.get_current_interval()
     except Exception as exc:  # noqa: BLE001 - loop boundary
-        logger.debug("[TS] interval evaluation failed (%s); using 60 s", type(exc).__name__)
-        return 60
+        fallback = EXPECTED_POLL_SECONDS if collector.telemetry_recorder is not None else 60
+        logger.debug("[TS] interval evaluation failed (%s); using %s s", type(exc).__name__, fallback)
+        return fallback
 
 
 async def _after_fault(collector: TimescaleDataCollector) -> None:

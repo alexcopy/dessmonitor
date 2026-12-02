@@ -1245,6 +1245,88 @@
             if (pendingReset) { pendingReset = false; load(true); }
         }
     }
+    function telemetryDuration(seconds) {
+        if (!Number.isFinite(Number(seconds))) return 'duration unavailable';
+        var left = Math.max(0, Math.round(Number(seconds)));
+        var hours = Math.floor(left / 3600), minutes = Math.floor((left % 3600) / 60), secs = left % 60;
+        return (hours ? hours + ' h ' : '') + (minutes ? minutes + ' min ' : '') + secs + ' s';
+    }
+    function telemetryEventText(event) {
+        if (event.event_kind === 'telemetry_interruption') {
+            return 'No telemetry after the last observation at ' + shortTime(event.gap_start_at) +
+                '; interruption detected at ' + shortTime(event.detected_at) + ' · ' + (event.cause || 'Cause unknown') + '.';
+        }
+        if (event.event_kind === 'telemetry_recovery') {
+            return 'No telemetry from ' + shortTime(event.gap_start_at) + ' to ' + shortTime(event.gap_end_at) +
+                ' · ' + telemetryDuration(event.duration_seconds) + ' · ' + (event.cause || 'Cause unknown');
+        }
+        if (event.event_kind === 'dess_api_request_failure') {
+            return 'DESS API request failed' + (event.error_type ? ' (' + event.error_type + ')' : '') +
+                (event.error_code == null ? '' : ' · code ' + event.error_code) +
+                (event.telemetry_available ? '; fallback telemetry was available.' : '; no telemetry response was available.');
+        }
+        if (event.event_kind === 'database_persistence_failure') {
+            return 'PostgreSQL telemetry persistence failed' + (event.error_type ? ' (' + event.error_type + ')' : '') + '.';
+        }
+        return 'Repeated identical DESS payload (' + (event.repeat_count || 1) + ' repeat); data-quality condition, not an outage.';
+    }
+    function renderTelemetryConnectionEvents(data) {
+        var body = byId('telemetry-connection-body');
+        var status = byId('telemetry-connection-status');
+        var count = byId('telemetry-connection-count');
+        if (!body) return;
+        body.replaceChildren();
+        if (!data || !Array.isArray(data.events)) {
+            if (status) status.textContent = 'Telemetry & connection events unavailable (persistence ' +
+                String((data && data.persistence_status) || 'unavailable') + ').';
+            if (count) count.textContent = '';
+            return;
+        }
+        var events = data.events.filter(function (event) {
+            return ['telemetry_interruption', 'telemetry_recovery', 'dess_api_request_failure',
+                'database_persistence_failure', 'repeated_payload'].indexOf(event.event_kind) !== -1;
+        });
+        if (status) status.textContent = events.length
+            ? events.length + ' telemetry and connection events · newest first.'
+            : 'No telemetry or connection events recorded.';
+        if (count) count.textContent = events.length ? events.length + ' events' : '';
+        events.forEach(function (event) {
+            var item = make('li', 'adl-event');
+            var timestamp = event.event_time || event.receipt_at || event.collected_at;
+            var when = timeElement(timestamp, 'Time unavailable');
+            var content = make('div', 'adl-event-body');
+            var title = event.event_kind === 'telemetry_interruption' ? 'Telemetry interrupted'
+                : event.event_kind === 'telemetry_recovery' ? 'Telemetry recovered'
+                : event.event_kind === 'dess_api_request_failure' ? 'DESS API request failure'
+                : event.event_kind === 'database_persistence_failure' ? 'Database persistence failure'
+                : 'Repeated identical payload';
+            content.appendChild(make('div', 'adl-event-title', title));
+            content.appendChild(make('p', 'adl-event-text', telemetryEventText(event)));
+            if (event.event_kind === 'telemetry_interruption' || event.event_kind === 'telemetry_recovery') {
+                var link = make('a', 'adl-telemetry-event-link', 'Controls chart gaps');
+                link.href = '/controls#telemetryGapSummary';
+                content.appendChild(link);
+            }
+            item.appendChild(when);
+            item.appendChild(content);
+            body.appendChild(item);
+        });
+    }
+    function loadTelemetryConnectionEvents() {
+        if (!byId('telemetry-connection-body')) return;
+        fetch('/api/inverter/events', {cache: 'no-store', credentials: 'same-origin'})
+            .then(function (response) {
+                return response.json().catch(function () { return null; }).then(function (data) {
+                    if (!response.ok) {
+                        data = data && typeof data === 'object' ? data : {};
+                        data.persistence_status = data.persistence_status || (response.status === 503 ? 'unavailable' : 'degraded');
+                    }
+                    return data;
+                });
+            })
+            .then(renderTelemetryConnectionEvents)
+            .catch(function () { renderTelemetryConnectionEvents(null); });
+    }
     function selectRange(button, buttons) {
         buttons.forEach(function (other) {
             var active = other === button;
@@ -1304,6 +1386,7 @@
             this.disabled = true; loadBatteryHistory(false);
         });
         load(true);
+        loadTelemetryConnectionEvents();
         if (historyExpanded) loadBatteryHistory(true);
     });
 }());
