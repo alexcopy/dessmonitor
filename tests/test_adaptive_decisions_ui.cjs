@@ -8,6 +8,8 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'app/web/static/adaptive_decisions.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'app/web/templates/adaptive_decisions.html'), 'utf8');
+// Styles live in a same-origin stylesheet: the strict CSP (style-src 'self') forbids inline <style>.
+const css = fs.readFileSync(path.join(root, 'app/web/static/adaptive_decisions.css'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function element() {
     return {children: [], dataset: {}, textContent: '', href: '', appendChild(child) {this.children.push(child);},
@@ -35,6 +37,10 @@ function harness(options) {
         urls.push(url);
         if (url.includes('/battery-observations')) {
             return options.battery ? options.battery(url) : {ok: true, json: async () => ({observations: [], battery_behavior: [], has_more: false})};
+        }
+        if (url.includes('/api/inverter/events')) {
+            // Operator telemetry timeline (separate read-only endpoint); never counted as a decisions call.
+            return options.events ? options.events(url) : {ok: true, json: async () => ({events: [], persistence_status: 'available'})};
         }
         return options.decisions(url);
     };
@@ -116,7 +122,10 @@ test('layout: one primary decision panel, three indicators, timeline, closed dia
 });
 
 test('styles use the dark dashboard tokens, are scoped, and contain no light surfaces', () => {
-    const style = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>'));
+    assert.doesNotMatch(html, /<style[\s>]/, 'no inline <style> block (strict CSP)');
+    assert.doesNotMatch(html, /\sstyle="/, 'no inline style attributes (strict CSP)');
+    assert.match(html, /<link rel="stylesheet" href="\/static\/adaptive_decisions\.css">/, 'page stylesheet is linked');
+    const style = css;
     assert.doesNotMatch(html, /class="[^"]*\bbox\b/, 'Bulma white .box cards are not used');
     assert.doesNotMatch(style, /background(?:-color)?:\s*(?:white|#[c-f][0-9a-f]|rgb\(2[0-9]{2})/i, 'no light background colours');
     for (const token of ['--bg', '--surface', '--surface2', '--border', '--text', '--text-dim', '--teal', '--amber', '--green', '--red']) {

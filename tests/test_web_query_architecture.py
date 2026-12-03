@@ -146,7 +146,7 @@ class ReadOnlyRouteTests(unittest.IsolatedAsyncioTestCase):
             ('/api/inverter/metrics', 'inverter_metrics', [{'time': stamp, 'working_mode': 'Line Mode', 'pv_power_w': 1, 'battery_voltage': 2, 'battery_soc': 3, 'battery_current_dis': 4, 'output_power_w': 5, 'total_load_w': 6, 'ac_output_load_pct': 7}], 'rows', {'time', 'mode', 'pv_w', 'batt_v', 'batt_soc', 'batt_dis', 'output_w', 'load_w', 'load_pct'}),
             ('/api/energy/devices/today', 'energy_devices_today', [{'device_name': 'lamp', 'delta_kwh': 1, 'real_wh': 2, 'on_hours': 3, 'on_count': 4, 'avg_power_w': 5, 'has_energy_meter': True}], 'devices', {'device_name', 'on_hours', 'on_count', 'avg_power_w', 'real_wh', 'has_energy_meter'}),
             ('/api/energy/meter/daily', 'energy_meter_daily', [{'day': stamp.date(), 'device_name': 'lamp', 'consumed_kwh': 1, 'end_kwh': 2, 'samples': 3}], 'days', {'day', 'device_name', 'consumed_kwh', 'end_kwh', 'samples'}),
-            ('/api/charts/inverter', 'charts_inverter', [{'time': stamp, 'pv_power_w': 1, 'battery_voltage': 2, 'output_power_w': 3, 'working_mode': 'Line Mode'}], 'data', {'time', 'pv_power_w', 'battery_voltage', 'output_power_w', 'working_mode'}),
+            ('/api/charts/inverter', 'charts_inverter', [{'time': stamp, 'pv_power_w': 1, 'battery_voltage': 2, 'battery_soc': 75, 'output_power_w': 3, 'working_mode': 'Line Mode'}], 'data', {'time', 'pv_power_w', 'battery_voltage', 'battery_soc', 'output_power_w', 'working_mode'}),
             ('/api/charts/hourly-load', 'charts_hourly_load', [{'hour': stamp, 'avg_power_w': 1, 'device_count': 2}], 'data', {'hour', 'avg_power_w', 'device_count'}),
             ('/api/charts/weather', 'charts_weather', [{'time': stamp, 'ambient_temp': 1, 'humidity': 2}], 'data', {'time', 'temp', 'humidity'}),
         ]
@@ -278,7 +278,10 @@ class TelemetryEventsRouteTests(unittest.IsolatedAsyncioTestCase):
         sql = ' '.join(conn.fetch.await_args.args[0].split())
         self.assertEqual(conn.fetch.await_args.args[1:], ())
         self.assertIn("FROM power_mode_events", sql)
-        self.assertIn("WHERE metadata->>'event_kind' IN ('mode_transition', 'significant_payload_change', 'checkpoint')", sql)
+        self.assertIn("WHERE metadata->>'event_kind' IN (", sql)
+        for kind in ('telemetry_interruption', 'telemetry_recovery', 'dess_api_request_failure',
+                     'database_persistence_failure', 'repeated_payload'):
+            self.assertIn("'" + kind + "'", sql)
         self.assertTrue(sql.endswith("ORDER BY time DESC LIMIT 100"))
         conn.close.assert_awaited_once()
 
@@ -315,6 +318,25 @@ class TelemetryEventsRouteTests(unittest.IsolatedAsyncioTestCase):
              'metadata': meta('significant_payload_change')},
             {'time': stamp, 'from_mode': 'Line Mode', 'to_mode': 'Line Mode', 'battery_soc': 60.0,
              'metadata': meta('checkpoint', payload_changed_since_last_checkpoint=False)},
+            {'time': stamp, 'from_mode': 'UNKNOWN', 'to_mode': 'TELEMETRY_INTERRUPTED', 'battery_soc': None,
+             'metadata': meta('telemetry_interruption', event_at='2026-12-10T01:03:00+00:00',
+                              incident_id='gap-1', gap_start_at='2026-12-10T01:00:00+00:00',
+                              detected_at='2026-12-10T01:03:00+00:00', cause='invented cause',
+                              cause_evidence=[{'unsupported': True}, 'unknown'])},
+            {'time': stamp, 'from_mode': 'UNKNOWN', 'to_mode': 'TELEMETRY_RECOVERED', 'battery_soc': None,
+             'metadata': meta('telemetry_recovery', event_at='2026-12-10T01:06:00+00:00',
+                              incident_id='gap-1', gap_start_at='2026-12-10T01:00:00+00:00',
+                              gap_end_at='2026-12-10T01:06:00+00:00', duration_seconds=360,
+                              cause='DESS API request failure', cause_evidence=['DESS_API_REQUEST_FAILURE'])},
+            {'time': stamp, 'from_mode': 'UNKNOWN', 'to_mode': 'DESS_API_REQUEST_FAILED', 'battery_soc': None,
+             'metadata': meta('dess_api_request_failure', event_at='2026-12-10T01:02:00+00:00',
+                              error_type='TimeoutError', error_code=504, telemetry_available=False)},
+            {'time': stamp, 'from_mode': 'UNKNOWN', 'to_mode': 'DATABASE_PERSISTENCE_FAILED', 'battery_soc': None,
+             'metadata': meta('database_persistence_failure', event_at='2026-12-10T01:01:00+00:00',
+                              error_type='ConnectionError')},
+            {'time': stamp, 'from_mode': 'Line Mode', 'to_mode': 'REPEATED_IDENTICAL_PAYLOAD', 'battery_soc': None,
+             'metadata': meta('repeated_payload', event_at='2026-12-10T01:04:00+00:00', repeat_count=4,
+                              condition='repeated_identical_payload_not_an_outage')},
             {'time': stamp, 'from_mode': 'grid', 'to_mode': 'inverter', 'battery_soc': None,
              'metadata': json.dumps({'mode_change_count': 3})},  # legacy row
             {'time': stamp, 'from_mode': 'x', 'to_mode': 'y', 'battery_soc': None, 'metadata': '{not json'},
@@ -328,18 +350,30 @@ class TelemetryEventsRouteTests(unittest.IsolatedAsyncioTestCase):
         body = json.loads(response.body)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([e['event_kind'] for e in body['events']],
-                         ['mode_transition', 'significant_payload_change', 'checkpoint'])
-        self.assertEqual(body['counts'], {'mode_transition': 1, 'significant_payload_change': 1, 'checkpoint': 1})
-        transition, change, checkpoint = body['events']
+                         ['mode_transition', 'significant_payload_change', 'checkpoint', 'telemetry_interruption',
+                          'telemetry_recovery', 'dess_api_request_failure', 'database_persistence_failure',
+                          'repeated_payload'])
+        self.assertEqual(body['counts']['telemetry_interruption'], 1)
+        self.assertEqual(body['counts']['telemetry_recovery'], 1)
+        transition, change, checkpoint, interruption, recovery, api_failure, db_failure, repeated = body['events']
         self.assertEqual((transition['from_mode'], transition['to_mode']), ('Line Mode', 'Invert Mode'))
         self.assertIsNone(change['from_mode'])  # a generic change is never shown as a mode transition
         self.assertEqual(change['quantized_values'], {'pv_power_w': 400.0})
         self.assertFalse(checkpoint['payload_changed_since_last_checkpoint'])
+        self.assertEqual(interruption['cause'], 'Cause unknown')
+        self.assertEqual(recovery['cause'], 'DESS API request failure')
+        self.assertEqual(recovery['duration_seconds'], 360.0)
+        self.assertEqual(api_failure['error_type'], 'TimeoutError')
+        self.assertEqual(db_failure['error_type'], 'ConnectionError')
+        self.assertEqual(repeated['condition'], 'repeated_identical_payload_not_an_outage')
         self.assertTrue(all(e['verified_observation'] is False for e in body['events']))
         self.assertNotIn('raw_payload', response.body.decode())
         self.assertNotIn('secret', response.body.decode())
         self.assertEqual(set(transition), {
             'event_kind', 'from_mode', 'to_mode', 'changed_fields', 'quantized_values', 'receipt_at',
             'previous_receipt_at', 'collected_at', 'timestamp_quality', 'sample_continuity',
-            'payload_changed_since_last_checkpoint', 'payload_fingerprint', 'verified_observation'})
+            'payload_changed_since_last_checkpoint', 'payload_fingerprint', 'incident_id', 'gap_start_at',
+            'gap_end_at', 'first_missing_at', 'detected_at', 'duration_seconds', 'threshold_seconds', 'cause',
+            'cause_evidence', 'boundary_source', 'error_type', 'error_code', 'event_time', 'telemetry_available',
+            'repeat_count', 'condition', 'verified_observation'})
         self.assertEqual(transition['collected_at'], stamp.isoformat())

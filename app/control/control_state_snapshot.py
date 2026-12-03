@@ -172,6 +172,11 @@ class InverterReadSnapshot:
     ac_output_load: float | None = None
     working_mode: str = ""
     mains_status: str = ""
+    # Values directly reported by DESS; no independent setting verification implied.
+    charger_priority: str = ""
+    output_priority: str = ""
+    coordination_attached: bool | None = None
+    sbu_trial_enabled: bool | None = None
     freshness: str = ""
     status: str = ""
     source: str = "dess"

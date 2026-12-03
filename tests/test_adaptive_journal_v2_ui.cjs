@@ -18,14 +18,16 @@ function textOf(node) {
 function rows(list) {
     return Object.fromEntries(list.children.map(row => [row.children[0].textContent, textOf(row.children[1])]));
 }
-async function render(payload) {
+async function render(payload, telemetryEvents = []) {
     const elements = {};
     const get = id => id === 'decision-history' ? undefined : elements[id] || (elements[id] = element());
     let start;
     const document = {getElementById: get, createElement: element, querySelectorAll: () => [],
         addEventListener: (_, fn) => {start = fn;}};
-    const fetch = async url => ({ok: true, json: async () => url.includes('/battery-observations')
-        ? {observations: [], battery_behavior: [], has_more: false} : JSON.parse(JSON.stringify(payload))});
+    const fetch = async url => ({ok: true, json: async () => url === '/api/inverter/events'
+        ? {events: JSON.parse(JSON.stringify(telemetryEvents)), persistence_status: 'available'}
+        : url.includes('/battery-observations')
+            ? {observations: [], battery_behavior: [], has_more: false} : JSON.parse(JSON.stringify(payload))});
     vm.runInNewContext(source, {document, fetch, JSON, String, Number});
     start(); await tick(); await tick();
     return get;
@@ -90,6 +92,34 @@ test('v2 journal: mode, repetition counters, workers and events are rendered', a
     assert.equal(get('worker-summary-evaluated-at').dateTime, '2026-11-10T12:00:00+00:00');
     assert.match(get('decision-age').textContent, /unchanged since 10 Nov( 2026)? 11:00/);
     assert.equal(get('decision-body').children.length, 1);
+});
+
+test('Log page shows telemetry incidents, measured durations, observed causes and chart links', async () => {
+    const events = [
+        {event_kind: 'telemetry_interruption', event_time: '2026-11-10T12:03:00Z',
+            gap_start_at: '2026-11-10T12:00:00Z', detected_at: '2026-11-10T12:03:00Z', cause: 'Cause unknown'},
+        {event_kind: 'telemetry_recovery', event_time: '2026-11-10T12:07:00Z',
+            gap_start_at: '2026-11-10T12:00:00Z', gap_end_at: '2026-11-10T12:07:00Z',
+            duration_seconds: 420, cause: 'DESS API request failure'},
+        {event_kind: 'dess_api_request_failure', event_time: '2026-11-10T12:02:00Z',
+            error_type: 'TimeoutError', error_code: 504, telemetry_available: false},
+        {event_kind: 'database_persistence_failure', event_time: '2026-11-10T12:01:00Z',
+            error_type: 'ConnectionError'},
+        {event_kind: 'repeated_payload', event_time: '2026-11-10T12:04:00Z', repeat_count: 8}
+    ];
+    const get = await render(V2, events);
+    const list = get('telemetry-connection-body').children;
+    assert.equal(list.length, 5);
+    assert.equal(list[0].children[1].children[0].textContent, 'Telemetry interrupted');
+    assert.match(list[0].children[1].children[1].textContent, /Cause unknown/);
+    assert.equal(list[0].children[1].children[2].href, '/controls#telemetryGapSummary');
+    assert.match(list[1].children[1].children[1].textContent, /7 min 0 s/);
+    assert.match(list[1].children[1].children[1].textContent, /DESS API request failure/);
+    assert.match(list[2].children[1].children[1].textContent, /TimeoutError.*504/);
+    assert.match(list[3].children[1].children[1].textContent, /ConnectionError/);
+    assert.match(list[4].children[1].children[1].textContent, /data-quality condition, not an outage/);
+    assert.equal(get('telemetry-connection-status').textContent,
+        '5 telemetry and connection events · newest first.');
 });
 
 test('v2 journal with no evaluation yet never falls back to a v1 latest entry', async () => {

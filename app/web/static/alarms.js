@@ -44,7 +44,7 @@ function loadAlarms() {
                         : e.msg.indexOf("OK") === 0 || e.msg.indexOf("→ OK") >= 0 ? "green-text"
                         : "teal-text";
                 return '<tr>' +
-                    '<td class="dm-mono" style="white-space:nowrap">' + e.ts + '</td>' +
+                    '<td class="dm-mono dm-nowrap">' + e.ts + '</td>' +
                     '<td class="dm-mono ' + cls + '">' + e.msg + '</td>' +
                     '</tr>';
             }).join('');

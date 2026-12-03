@@ -150,7 +150,12 @@
     var KIND_LABELS = {
         mode_transition: "Observed mode change",
         significant_payload_change: "Significant change",
-        checkpoint: "Checkpoint"
+        checkpoint: "Checkpoint",
+        telemetry_interruption: "Telemetry interruption",
+        telemetry_recovery: "Telemetry recovery",
+        dess_api_request_failure: "DESS API request failure",
+        database_persistence_failure: "Database persistence failure",
+        repeated_payload: "Repeated identical payload"
     };
 
     function utc(iso) {
@@ -185,6 +190,25 @@
     }
 
     function changedText(ev) {
+        if (ev.event_kind === "telemetry_interruption") {
+            return "No telemetry after " + utc(ev.gap_start_at) + " · detected " + utc(ev.detected_at) +
+                " · " + String(ev.cause || "Cause unknown");
+        }
+        if (ev.event_kind === "telemetry_recovery") {
+            return "No telemetry " + utc(ev.gap_start_at) + " → " + utc(ev.gap_end_at) + " · " +
+                String(ev.duration_seconds == null ? "duration unavailable" : Math.round(ev.duration_seconds) + " s") +
+                " · " + String(ev.cause || "Cause unknown");
+        }
+        if (ev.event_kind === "dess_api_request_failure") {
+            return "Observed request failure" + (ev.error_type ? " · " + String(ev.error_type) : "") +
+                (ev.error_code == null ? "" : " · code " + String(ev.error_code));
+        }
+        if (ev.event_kind === "database_persistence_failure") {
+            return "Observed persistence failure" + (ev.error_type ? " · " + String(ev.error_type) : "");
+        }
+        if (ev.event_kind === "repeated_payload") {
+            return "Repeated identical payload · data-quality condition, not an outage";
+        }
         if (ev.event_kind === "checkpoint") {
             if (ev.payload_changed_since_last_checkpoint === true) return "payload changed since last checkpoint";
             if (ev.payload_changed_since_last_checkpoint === false) return "repeated payload";
@@ -276,7 +300,7 @@
                             '<td class="dm-mono">' + r.day + '</td>' +
                             '<td class="dm-mono teal-text">' + (r.consumed_kwh || 0).toFixed(3) + '</td>' +
                             '<td class="dm-mono amber-text">' + (r.end_kwh || 0).toFixed(1) + '</td>' +
-                            '<td class="dm-mono" style="color:var(--text-dim)">' + (r.samples || 0) + '</td>' +
+                            '<td class="dm-mono dm-text-dim">' + (r.samples || 0) + '</td>' +
                             '</tr>';
                     }).join('');
                 }
@@ -360,7 +384,7 @@ function loadThresholds() {
                 voltEl.textContent = "Battery: " + parseFloat(data.battery_voltage).toFixed(1) + "V";
             }
             if (badge) {
-                badge.style.display = data.solar_period ? "" : "none";
+                badge.classList.toggle("dm-initially-hidden", !data.solar_period);
             }
 
             if (!data.devices || !data.devices.length) {
@@ -397,7 +421,7 @@ function loadThresholds() {
                         (hasSolar ? d.solar_max_volt.toFixed(1) + 'V' : '—') + '</td>' +
                     '<td class="dm-mono ' + (hasSolar ? 'teal-text' : 'dm-text-dim') + '">' +
                         (hasSolar ? d.solar_min_volt.toFixed(1) + 'V' : '—') + '</td>' +
-                    '<td class="dm-mono" style="color:var(--text-dim)">' + (hasSolar ? d.coefficient.toFixed(1) + 'V' : '—') + '</td>' +
+                    '<td class="dm-mono dm-text-dim">' + (hasSolar ? d.coefficient.toFixed(1) + 'V' : '—') + '</td>' +
                     '<td>' + status + '</td>' +
                     '</tr>';
             }).join('');
@@ -480,43 +504,63 @@ document.addEventListener("DOMContentLoaded", function() {
             .catch(function() {});
     }
 
-    /* ── Battery voltage line chart ──────────────────────────── */
-    function loadBattVoltChart(hours) {
+    /* ── Battery SOC line chart (reported SOC %, never derived from voltage) ── */
+    function socSeries(points) {
+        var values = points.map(function(p) {
+            var v = p.battery_soc;
+            return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v);
+        });
+        var reported = values.filter(function(v) { return v !== null; }).length;
+        return { labels: points.map(function(p) { return p.time; }), values: values, reported: reported };
+    }
+
+    function showSocEmpty(message) {
+        destroyChart('battSocChart');
+        var canvas = document.getElementById('battSocChart');
+        var empty = document.getElementById('battSocEmpty');
+        if (canvas) canvas.classList.add('is-hidden');
+        if (empty) { empty.textContent = message; empty.classList.remove('is-hidden'); }
+    }
+
+    function loadBattSocChart(hours) {
         fetch('/api/charts/inverter?hours=' + hours)
             .then(function(r) { return r.ok ? r.json() : null; })
             .then(function(data) {
-                if (!data || !data.data || !data.data.length) return;
-                var labels = data.data.map(function(p) { return p.time; });
-                var values = data.data.map(function(p) { return p.battery_voltage; });
+                if (!data || !Array.isArray(data.data)) { showSocEmpty('SOC history unavailable'); return; }
+                var series = socSeries(data.data);
+                if (!series.reported) { showSocEmpty('No reported SOC readings in this period'); return; }
+                var canvas = document.getElementById('battSocChart');
+                var empty = document.getElementById('battSocEmpty');
+                if (canvas) canvas.classList.remove('is-hidden');
+                if (empty) empty.classList.add('is-hidden');
                 // Point colors: blue for Line Mode, amber for Invert Mode
                 var pointColors = data.data.map(function(p) {
                     return p.working_mode === 'Line Mode' ? 'rgba(100,149,237,0.8)' : 'rgba(255,221,87,0.8)';
                 });
-                var bgColors = data.data.map(function(p) {
-                    return p.working_mode === 'Line Mode' ? 'rgba(100,149,237,0.1)' : 'rgba(255,221,87,0.1)';
-                });
                 var opts = baseOptions();
-                // Add annotations for Line Mode periods
-                renderChart('battVoltChart', {
+                opts.scales.y.min = 0;
+                opts.scales.y.max = 100;
+                opts.scales.y.ticks.callback = function(v) { return v + '%'; };
+                renderChart('battSocChart', {
                     type: 'line',
                     data: {
-                        labels: labels,
+                        labels: series.labels,
                         datasets: [{
-                            label: 'Battery Voltage (V)',
-                            data: values,
+                            label: 'Battery SOC (%)',
+                            data: series.values,
                             borderColor: '#ffdd57',
-                            backgroundColor: bgColors,
                             pointBackgroundColor: pointColors,
                             pointRadius: 2,
                             borderWidth: 2,
                             fill: false,
+                            spanGaps: false,   // missing SOC readings stay visible as gaps
                             tension: 0.2
                         }]
                     },
                     options: opts
                 });
             })
-            .catch(function() {});
+            .catch(function() { showSocEmpty('SOC history unavailable'); });
     }
 
     /* ── Device energy bar chart (today) ─────────────────────── */
@@ -573,7 +617,7 @@ document.addEventListener("DOMContentLoaded", function() {
     /* ── Load all charts for a given period ──────────────────── */
     function loadAllCharts(hours) {
         loadPvPowerChart(hours);
-        loadBattVoltChart(hours);
+        loadBattSocChart(hours);
         loadDeviceEnergyChart();
         loadHourlyLoadChart(hours);
     }

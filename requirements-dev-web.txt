@@ -1,0 +1,5 @@
+# Local development web host + browser acceptance tests ONLY.
+# Not used by the production image. Install into an isolated venv:
+#   scripts/dev_browser_acceptance.sh   (creates .venv-devweb automatically)
+-r requirements.txt
+playwright>=1.48

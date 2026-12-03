@@ -26,196 +26,23 @@
 </div>
 </nav>
 <script defer src="/static/global_nav.js"></script>
-<style>
-/* Adaptive Decision Log — every rule is scoped to .adl so global dashboard styles are untouched. */
-.adl { color:var(--text); font-size:.95rem; }
-.adl h1, .adl h2, .adl h3 { color:var(--text); margin:0; }
-.adl strong { color:inherit; }
-.adl p { margin:0; }
-.adl a { color:var(--teal); }
-.adl code, .adl .adl-code { font-family:var(--mono); font-size:.8em; color:var(--text-dim); background:none; padding:0; overflow-wrap:anywhere; }
-.adl pre { margin:.5rem 0 0; padding:.75rem; max-height:26rem; overflow:auto; background:var(--bg); color:var(--text);
-  border:1px solid var(--border); border-radius:8px; font-family:var(--mono); font-size:.74rem; line-height:1.45;
-  white-space:pre-wrap; overflow-wrap:anywhere; }
-.adl a:focus-visible, .adl button:focus-visible, .adl summary:focus-visible, .adl [tabindex]:focus-visible {
-  outline:2px solid var(--teal); outline-offset:2px; border-radius:4px; }
-.adl-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-.adl-dim { color:var(--text-dim); }
-.adl-kicker, .adl-section-title { font-size:.68rem; font-weight:600; letter-spacing:1.2px; text-transform:uppercase; color:var(--text-dim); }
-
-/* Header */
-.adl-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.6rem 1rem; margin-bottom:1rem; }
-.adl-title { font-family:var(--mono); font-size:1.2rem; font-weight:700; }
-.adl-subtitle { margin-top:.15rem; color:var(--text-dim); font-size:.8rem; }
-.adl-readonly { display:inline-flex; align-items:center; gap:.45rem; padding:.3rem .7rem; border:1px solid var(--border);
-  border-radius:999px; background:var(--surface); color:var(--text-dim); font-family:var(--mono); font-size:.74rem; }
-.adl-readonly::before { content:''; width:.5rem; height:.5rem; border-radius:50%; background:var(--teal); flex:none; }
-
-/* Primary decision panel */
-.adl-primary { --adl-tone:var(--border); position:relative; display:grid; grid-template-columns:minmax(0,1fr) minmax(14rem,19rem);
-  margin-bottom:.9rem; background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
-.adl-primary::before { content:''; position:absolute; inset:0 auto 0 0; width:4px; background:var(--adl-tone); }
-.adl-primary[data-tone="hold"] { --adl-tone:var(--teal); }
-.adl-primary[data-tone="warn"] { --adl-tone:var(--amber); }
-.adl-primary[data-tone="bad"] { --adl-tone:var(--red); }
-.adl-primary[data-tone="proposal"] { --adl-tone:var(--purple); }
-.adl-primary[data-tone="muted"] { --adl-tone:var(--text-dim); }
-.adl-primary-body { min-width:0; padding:1.2rem 1.5rem 1.25rem 1.75rem; }
-.adl-decision { margin:.3rem 0 .2rem; font-family:var(--mono); font-size:2.6rem; font-weight:700; line-height:1.1;
-  letter-spacing:.02em; color:var(--adl-tone); overflow-wrap:anywhere; }
-.adl-primary[data-tone="loading"] .adl-decision, .adl-primary[data-tone="muted"] .adl-decision { color:var(--text); font-size:1.9rem; }
-.adl-consequence { margin-bottom:.9rem; font-size:1.08rem; }
-.adl-reason { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.3rem .8rem; align-items:baseline; max-width:48rem;
-  padding:.7rem .9rem; background:var(--surface2); border-radius:8px; }
-.adl-reason p { line-height:1.5; }
-.adl-link { grid-column:2; justify-self:start; padding:0; border:0; background:none; color:var(--teal); font:inherit; font-size:.82rem; cursor:pointer; }
-.adl-link:hover { text-decoration:underline; }
-.adl-proposal { margin-top:.7rem; font-size:.88rem; color:var(--text-dim); }
-.adl-proposal strong { color:var(--purple); font-family:var(--mono); }
-.adl-primary-meta { display:flex; flex-direction:column; gap:.85rem; margin:0; padding:1.2rem 1.4rem;
-  border-left:1px solid var(--border); background:rgba(255,255,255,.015); }
-.adl-primary-meta dd { margin:.2rem 0 0; font-size:.95rem; overflow-wrap:anywhere; }
-.adl-primary-meta time { font-family:var(--mono); font-size:1.05rem; }
-.adl-primary-meta .adl-age { display:block; margin-top:.1rem; font-family:var(--sans); font-size:.76rem; color:var(--text-dim); }
-.adl-status { display:inline-flex; align-items:center; gap:.45rem; }
-.adl-status::before, .adl-attention::before, .adl-event-title::before { content:''; width:.55rem; height:.55rem; border-radius:50%;
-  background:var(--text-dim); flex:none; }
-[data-tone="ok"].adl-status::before, [data-tone="ok"].adl-attention::before, [data-tone="ok"] > .adl-event-body > .adl-event-title::before { background:var(--green); }
-[data-tone="warn"].adl-status::before, [data-tone="warn"].adl-attention::before, [data-tone="warn"] > .adl-event-body > .adl-event-title::before { background:var(--amber); }
-[data-tone="bad"].adl-status::before, [data-tone="bad"].adl-attention::before, [data-tone="bad"] > .adl-event-body > .adl-event-title::before { background:var(--red); }
-[data-tone="info"] > .adl-event-body > .adl-event-title::before { background:var(--teal); }
-[data-tone="proposal"] > .adl-event-body > .adl-event-title::before { background:var(--purple); }
-.adl-threshold[data-tone="muted"] { color:var(--text-dim); }
-.adl-attention { grid-column:1 / -1; display:flex; align-items:center; gap:.5rem .6rem; padding:.6rem 1.4rem .6rem 1.75rem;
-  border-top:1px solid var(--border); font-size:.86rem; color:var(--text-dim); }
-.adl-attention[data-tone="bad"] { background:var(--red-dim); color:var(--text); }
-.adl-attention[data-tone="warn"] { background:var(--amber-dim); color:var(--text); }
-.adl-attention > span { flex:1; min-width:0; }
-.adl-retry { flex:none; padding:.2rem .7rem; border:1px solid var(--border); border-radius:6px; background:var(--surface2);
-  color:var(--text); font:inherit; font-size:.8rem; cursor:pointer; }
-
-/* Secondary indicators */
-.adl-indicators { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem; margin:0 0 .9rem; padding:0; list-style:none; }
-.adl-indicator { display:grid; grid-template-columns:auto minmax(0,1fr); column-gap:.7rem; align-items:baseline; min-width:0;
-  padding:.7rem .95rem; background:var(--surface); border:1px solid var(--border); border-radius:10px; }
-.adl-ind-value { grid-row:span 2; font-family:var(--mono); font-size:1.45rem; font-weight:700; line-height:1.1; }
-.adl-indicator[data-tone="warn"] .adl-ind-value { color:var(--amber); }
-.adl-indicator[data-tone="ok"] .adl-ind-value { color:var(--green); }
-.adl-indicator[data-tone="muted"] .adl-ind-value { color:var(--text-dim); }
-.adl-ind-label { font-size:.86rem; }
-.adl-ind-note { grid-column:2; font-size:.75rem; color:var(--text-dim); overflow-wrap:anywhere; }
-
-/* Panels and timeline */
-.adl-panel { margin-bottom:.9rem; padding:.95rem 1.25rem 1rem; background:var(--surface); border:1px solid var(--border); border-radius:12px; }
-.adl-panel-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.3rem 1rem; margin-bottom:.45rem; }
-.adl-panel-head .adl-dim { font-size:.78rem; }
-.adl-timeline, .adl-event-log, .adl-reasons { margin:0; padding:0; list-style:none; }
-.adl-event { display:grid; grid-template-columns:6.6rem minmax(0,1fr); gap:.8rem; padding:.55rem 0; border-top:1px solid rgba(48,54,61,.6); }
-.adl-event:first-child { border-top:0; }
-.adl-event > time, .adl-event-log time { padding-top:.1rem; font-family:var(--mono); font-size:.78rem; color:var(--text-dim); white-space:nowrap; }
-.adl-event-body { min-width:0; }
-.adl-event-title { display:inline-flex; align-items:center; gap:.5rem; font-weight:600; }
-.adl-event-count { margin-left:.45rem; padding:.05rem .45rem; border-radius:999px; background:var(--surface2); color:var(--text-dim);
-  font-family:var(--mono); font-size:.72rem; font-weight:600; }
-.adl-event-text { margin-top:.1rem; color:var(--text-dim); font-size:.86rem; overflow-wrap:anywhere; }
-.adl-empty { padding:.4rem 0; color:var(--text-dim); font-size:.88rem; }
-.adl-sub { margin-top:.6rem; border-top:1px solid var(--border); padding-top:.55rem; }
-.adl-sub > summary, .adl-more > summary, .adl-record > summary { cursor:pointer; color:var(--teal); font-size:.84rem; }
-.adl-event-log > li { padding:.35rem 0; border-top:1px solid rgba(48,54,61,.6); }
-.adl-event-log > li:first-child { border-top:0; }
-.adl-event-log summary { display:flex; flex-wrap:wrap; gap:.2rem .8rem; cursor:pointer; color:var(--text); font-size:.86rem; }
-.adl-event-log .adl-note { margin-top:.35rem; }
-.adl-note { color:var(--text-dim); font-size:.8rem; line-height:1.5; overflow-wrap:anywhere; }
-
-/* Disclosures */
-.adl-disclosure { margin-bottom:.75rem; background:var(--surface); border:1px solid var(--border); border-radius:12px; }
-.adl-disclosure > summary { display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .8rem; padding:.85rem 1.25rem; cursor:pointer;
-  list-style:none; font-weight:600; }
-.adl-disclosure > summary::-webkit-details-marker { display:none; }
-.adl-disclosure > summary::before { content:'\25B8'; display:inline-block; width:.8rem; color:var(--text-dim); transition:transform .15s; }
-.adl-disclosure[open] > summary::before { transform:rotate(90deg); }
-.adl-summary-hint { color:var(--text-dim); font-size:.8rem; font-weight:400; }
-.adl-disclosure-body { padding:1rem 1.25rem 1.25rem; border-top:1px solid var(--border); }
-.adl-disclosure-body > .adl-note { max-width:62rem; margin-bottom:.9rem; }
-.adl-groups { column-count:2; column-width:30rem; column-gap:.8rem; }
-.adl-group { break-inside:avoid; margin-bottom:.8rem; min-width:0; padding:.8rem 1rem .9rem; background:var(--surface2); border:1px solid var(--border); border-radius:10px; }
-.adl-group > h3 { margin-bottom:.55rem; font-size:.72rem; font-weight:600; letter-spacing:1.1px; text-transform:uppercase; color:var(--teal); }
-.adl-kv { display:grid; grid-template-columns:minmax(7.5rem,11.5rem) minmax(0,1fr); gap:.38rem .9rem; margin:0; font-size:.84rem; line-height:1.45; }
-.adl-kv > div { display:contents; }
-.adl-kv dt { color:var(--text-dim); }
-.adl-kv dd { min-width:0; margin:0; overflow-wrap:anywhere; }
-.adl-kv dd[data-tone="bad"] { font-weight:600; }
-.adl-kv dd[data-tone="bad"]::before { content:''; display:inline-block; width:.5rem; height:.5rem; margin-right:.4rem; border-radius:50%; background:var(--red); }
-.adl-kv dd[data-tone="warn"] { color:var(--amber); }
-.adl-kv dd[data-tone="ok"] { color:var(--green); }
-.adl-more { margin-top:.2rem; }
-.adl-reasons li { padding:.4rem 0; border-top:1px solid rgba(48,54,61,.6); font-size:.86rem; }
-.adl-reasons li:first-child { border-top:0; padding-top:0; }
-.adl-reasons code { display:block; margin-top:.1rem; }
-.adl-tag { display:inline-block; margin-left:.4rem; padding:.02rem .45rem; border-radius:999px; background:var(--teal-dim); color:var(--teal);
-  font-family:var(--mono); font-size:.68rem; font-weight:600; vertical-align:middle; }
-.adl-raw { margin-top:.8rem; }
-
-/* History */
-.adl-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.6rem 1rem; margin-bottom:.4rem; }
-.adl-range { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
-.adl-export { padding:.35rem .9rem; border:1px solid var(--border); border-radius:6px; color:var(--text); font-family:var(--mono);
-  font-size:.78rem; text-decoration:none; }
-.adl-export:hover { border-color:var(--teal); color:var(--teal); }
-.adl-history-section { margin-top:1.1rem; }
-.adl-history-section > h3 { margin-bottom:.35rem; }
-.adl-history-section > .adl-note { margin-bottom:.5rem; max-width:62rem; }
-.adl-table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:8px; }
-.adl-table-wrap .dm-table { margin:0; color:var(--text); }
-.adl-table-wrap .dm-table th { padding:.55rem .6rem; background:var(--surface2); }
-.adl-table-wrap .dm-table td { padding:.45rem .6rem; vertical-align:top; }
-.adl-history-decisions .dm-table { table-layout:fixed; }
-.adl-history-decisions th:nth-child(1) { width:8.5rem; }
-.adl-history-decisions th:nth-child(2) { width:10rem; }
-.adl-history-decisions th:nth-child(3) { width:22%; }
-.adl-history-decisions td { white-space:normal; overflow-wrap:anywhere; }
-.adl-history-decisions td:first-child { font-family:var(--mono); font-size:.8rem; color:var(--text-dim); }
-.adl-history-decisions td:nth-child(2) { font-family:var(--mono); font-weight:600; }
-.adl-history-wide .dm-table { min-width:72rem; }
-.adl-history-wide .dm-table td { overflow-wrap:anywhere; }
-.adl-status-line { margin-top:.5rem; color:var(--text-dim); font-size:.82rem; }
-.adl-load-more { margin-top:.5rem; padding:.35rem .9rem; border:1px solid var(--border); border-radius:6px; background:var(--surface2);
-  color:var(--text); font:inherit; font-size:.82rem; cursor:pointer; }
-.adl-load-more:disabled { opacity:.6; cursor:default; }
-
-@media (max-width: 860px) {
-  .adl-primary { grid-template-columns:minmax(0,1fr); }
-  .adl-primary-meta { flex-direction:row; flex-wrap:wrap; gap:.7rem 1.6rem; padding:.85rem 1.4rem .9rem 1.75rem;
-    border-left:0; border-top:1px solid var(--border); }
-  .adl-indicators { grid-template-columns:minmax(0,1fr); gap:.5rem; }
-}
-@media (max-width: 520px) {
-  .adl-primary-body { padding:1rem 1rem 1rem 1.25rem; }
-  .adl-primary-meta { padding:.8rem 1rem .85rem 1.25rem; }
-  .adl-attention { padding:.55rem 1rem .55rem 1.25rem; }
-  .adl-decision { font-size:2.1rem; }
-  .adl-reason { grid-template-columns:minmax(0,1fr); }
-  .adl-link { grid-column:1; }
-  .adl-panel { padding:.85rem 1rem; }
-  .adl-event { grid-template-columns:minmax(0,1fr); gap:.1rem; }
-  .adl-disclosure > summary { padding:.8rem 1rem; }
-  .adl-disclosure-body { padding:.9rem 1rem 1rem; }
-  .adl-kv { grid-template-columns:minmax(0,1fr); gap:0; }
-  .adl-kv dt { margin-top:.5rem; font-size:.76rem; }
-  .adl-kv dt:first-child { margin-top:0; }
-  .adl-history-decisions { overflow-x:visible; }
-  .adl-history-decisions thead { display:none; }
-  .adl-history-decisions table, .adl-history-decisions tbody, .adl-history-decisions tr, .adl-history-decisions td { display:block; width:auto; }
-  .adl-history-decisions tr { padding:.55rem .7rem; border-bottom:1px solid var(--border); }
-  .adl-history-decisions tr:last-child { border-bottom:0; }
-  .adl-history-decisions .dm-table td { padding:.1rem 0; border:0; }
-  .adl-history-decisions td:first-child, .adl-history-decisions td:nth-child(2) { display:inline-block; margin-right:.6rem; }
-}
-</style>
+<link rel="stylesheet" href="/static/adaptive_decisions.css">
 <main class="dm-main adl">
+<section class="adl-panel" id="operational-events" aria-labelledby="operational-events-heading">
+  <div class="adl-panel-head"><h1 class="adl-title" id="operational-events-heading">Operational Log</h1>
+    <span class="adl-dim" id="operator-events-count"></span></div>
+  <p class="adl-note">Reported mode transitions and confirmed request/persistence incidents.
+    Timestamps bracket observations, not exact physical switching moments.
+    Command outcomes require a separate verified command-journal read model and are not shown here.</p>
+  <p class="adl-note" id="operator-events-status" role="status">Loading…</p>
+  <ol id="operator-events-body" class="adl-timeline" aria-label="Relevant inverter events"></ol>
+</section>
+<details class="adl-disclosure" id="battery-learning-diagnostics">
+<summary>Battery Learning — advanced diagnostic only <span class="adl-summary-hint">HOLD is a learning decision, not an inverter mode</span></summary>
+<div class="adl-disclosure-body">
 <header class="adl-header">
 <div>
-<h1 class="adl-title">Adaptive Decision Log</h1>
+<h2 class="adl-title">Battery threshold learning (read-only)</h2>
 <p class="adl-subtitle">Adaptive battery threshold learning · monitored threshold: <span id="worker-monitored-threshold">Back to Battery</span></p>
 </div>
 <p class="adl-readonly" id="decision-readonly">DRY-RUN — NO HARDWARE WRITE · read-only</p>
@@ -258,6 +85,16 @@
 <p class="adl-note">Every returned Journal v2 event, newest first and uncondensed, with its original timestamp and payload.</p>
 <ol id="journal-raw-events" class="adl-event-log"></ol>
 </details>
+</section>
+
+<section class="adl-panel" id="telemetry-connection-events" aria-labelledby="telemetry-connection-heading">
+<div class="adl-panel-head">
+<h2 id="telemetry-connection-heading" class="adl-section-title">Telemetry &amp; Connection Events</h2>
+<span class="adl-dim" id="telemetry-connection-count"></span>
+</div>
+<p class="adl-note" id="telemetry-connection-status" role="status" aria-live="polite">Loading telemetry events…</p>
+<ol id="telemetry-connection-body" class="adl-timeline" aria-label="Telemetry interruptions and data-quality events"></ol>
+<a class="adl-telemetry-event-link" href="/controls#telemetryGapSummary">View correlated gaps on Controls charts</a>
 </section>
 
 <details class="adl-disclosure" id="technical-details">
@@ -346,6 +183,8 @@
 </tr></thead><tbody id="battery-behavior-body"></tbody></table></div>
 <button class="adl-load-more" id="battery-load-more" type="button" hidden>Load more observations</button>
 </section>
+</div>
+</details>
 </div>
 </details>
 </main></body></html>

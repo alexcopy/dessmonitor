@@ -53,6 +53,7 @@ _STATIC_ALLOWLIST: frozenset[str] = frozenset({
     "controls.css",
     "settings.js",
     "adaptive_decisions.js",
+    "adaptive_decisions.css",
     "global_nav.js",
 })
 
@@ -89,6 +90,7 @@ def create_app(
     runtime_state_provider: Callable[[], dict[str, Any] | None] | None = None,
     environ: dict[str, str] | None = None,
     winter_diagnostics_provider: Callable[[], Any | None] | None = None,
+    data_sources: Any | None = None,
 ):
     """Create a FastAPI application with auth and the read-only GET /control/state endpoint.
 
@@ -124,6 +126,9 @@ def create_app(
         winter_diagnostics_provider: Optional separate, display-only Task 0078
             diagnostic provider. It is forwarded as its own typed argument and is
             never merged into the generic runtime state mapping. No write route.
+        data_sources: Optional ``app.web_data_sources.WebDataSources`` for the
+            authenticated routes. ``None`` (production) keeps the existing
+            database, configuration-file and shared-state reads unchanged.
 
     Returns:
         A ``FastAPI`` application instance.
@@ -256,7 +261,7 @@ def create_app(
         window_seconds=auth_config.attempt_window_seconds,
         lockout_seconds=auth_config.lockout_seconds,
     )
-    auth_router = create_auth_router(auth_config, throttler)
+    auth_router = create_auth_router(auth_config, throttler, data_sources=data_sources)
     app.include_router(auth_router)
 
     # ------------------------------------------------------------------
