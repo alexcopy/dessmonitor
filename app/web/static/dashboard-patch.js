@@ -246,9 +246,9 @@ function loadEnergyToday() {
             var egcv = document.getElementById("energy-grid-charge-val");
             if (egc && egcv && t.charge_wh > 0) {
                 egcv.textContent = wh2kwh(t.charge_wh);
-                egc.style.display = "block";
+                egc.classList.remove("dm-initially-hidden");
             } else if (egc) {
-                egc.style.display = "none";
+                egc.classList.add("dm-initially-hidden");
             }
             if (el) el.textContent = wh2kwh(t.load_wh);
         })
@@ -515,8 +515,8 @@ function loadOverloadEvents() {
                         : e.msg.indexOf("shed") >= 0 ? "amber-text"
                         : "teal-text";
                 return '<tr>' +
-                    '<td class="dm-mono" style="white-space:nowrap;font-size:0.75rem">' + e.ts + '</td>' +
-                    '<td class="dm-mono ' + cls + '" style="font-size:0.75rem">' + e.msg + '</td>' +
+                    '<td class="dm-mono dm-nowrap-small">' + e.ts + '</td>' +
+                    '<td class="dm-mono ' + cls + ' dm-small-text">' + e.msg + '</td>' +
                     '</tr>';
             }).join('');
         })
@@ -543,7 +543,7 @@ function loadThresholds() {
                 voltEl.textContent = "Battery: " + parseFloat(data.battery_voltage).toFixed(1) + "V";
             }
             if (badge) {
-                badge.style.display = data.solar_period ? "" : "none";
+                badge.classList.toggle("dm-initially-hidden", !data.solar_period);
             }
 
             if (!data.devices || !data.devices.length) {
@@ -580,7 +580,7 @@ function loadThresholds() {
                         (hasSolar ? d.solar_max_volt.toFixed(1) + 'V' : '—') + '</td>' +
                     '<td class="dm-mono ' + (hasSolar ? 'teal-text' : 'dm-text-dim') + '">' +
                         (hasSolar ? d.solar_min_volt.toFixed(1) + 'V' : '—') + '</td>' +
-                    '<td class="dm-mono" style="color:var(--text-dim)">' + (hasSolar ? d.coefficient.toFixed(1) + 'V' : '—') + '</td>' +
+                    '<td class="dm-mono dm-text-dim">' + (hasSolar ? d.coefficient.toFixed(1) + 'V' : '—') + '</td>' +
                     '<td>' + status + '</td>' +
                     '</tr>';
             }).join('');

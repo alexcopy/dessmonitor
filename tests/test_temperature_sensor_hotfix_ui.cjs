@@ -14,6 +14,11 @@ function element() {
         children: [], textContent: '', className: '', classList: {
             add(name) { classes.add(name); },
             remove(name) { classes.delete(name); },
+            toggle(name, force) {
+                const on = force === undefined ? !classes.has(name) : !!force;
+                if (on) { classes.add(name); } else { classes.delete(name); }
+                return on;
+            },
             contains(name) { return classes.has(name); }
         }, style: {}, dataset: {}, appendChild(child) { this.children.push(child); return child; },
         setAttribute(name, value) { this[name] = value; }, addEventListener() {},

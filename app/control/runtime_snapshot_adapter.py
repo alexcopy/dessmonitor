@@ -382,6 +382,12 @@ def _parse_inverter(
                     ac_output_load=_safe_inverter_float(item.get("ac_output_load")),
                     working_mode=str(item.get("working_mode", "")),
                     mains_status=str(item.get("mains_status", "")),
+                    charger_priority=str(item.get("charger_priority") or ""),
+                    output_priority=str(item.get("output_priority") or ""),
+                    coordination_attached=(item.get("coordination_attached")
+                                          if type(item.get("coordination_attached")) is bool else None),
+                    sbu_trial_enabled=(item.get("sbu_trial_enabled")
+                                       if type(item.get("sbu_trial_enabled")) is bool else None),
                     freshness=str(item.get("freshness", "")),
                     status=str(item.get("status", "")),
                     source=str(item.get("source", "dess")),

@@ -106,9 +106,10 @@
         </div>
 
         <div class="dm-card accent-amber">
-            <div class="dm-kpi-label dm-card-title-sm-gap">&#9889; Battery SOC — 24h</div>
+            <div class="dm-kpi-label dm-card-title-sm-gap">&#9889; Battery SOC (%) — reported — 24h</div>
             <div class="dm-chart-wrap chart-h220">
-                <canvas id="battVoltChart" class="dm-chart-canvas"></canvas>
+                <canvas id="battSocChart" class="dm-chart-canvas"></canvas>
+                <div id="battSocEmpty" class="dm-chart-empty is-hidden">No reported SOC readings in this period</div>
             </div>
         </div>
     </div>
@@ -165,6 +166,7 @@
     <!-- SECTION: System Events -->
     <div class="dm-section-label">System Events — Last 24h</div>
     <div class="dm-card dm-events-card">
+        <div class="dm-table-scroll-x">
         <table class="dm-table">
             <thead>
                 <tr>
@@ -185,6 +187,7 @@
                 </tr>
             </tbody>
         </table>
+        </div>
     </div>
 
     <!-- SECTION: Meter Daily Energy -->
@@ -192,19 +195,20 @@
     <div class="dm-card">
         <div class="dm-card-header">
             <div class="dm-kpi-label">&#9889; House Energy Meter (KWS-302WF)</div>
-            <div style="display:flex;gap:0.5rem">
+            <div  class="dm-flex-gap">
                 <button class="dm-btn-small dm-meter-period active" data-days="30">30D</button>
                 <button class="dm-btn-small dm-meter-period" data-days="90">90D</button>
                 <button class="dm-btn-small dm-meter-period" data-days="365">1Y</button>
             </div>
         </div>
-        <div id="meterChartWrap" style="height:200px;position:relative;margin:1rem 0">
+        <div id="meterChartWrap"  class="dm-meter-chart">
             <canvas id="meterChart"></canvas>
             <div id="meterChartPlaceholder" class="dm-chart-placeholder">
                 <div class="chart-icon">&#9889;</div>
                 <div>Loading meter data...</div>
             </div>
         </div>
+        <div class="dm-table-scroll-x">
         <table class="dm-table dm-table-compact" id="meterDailyTable">
             <thead>
                 <tr>
@@ -219,15 +223,17 @@
             </tbody>
             <tfoot id="meterDailyFoot"></tfoot>
         </table>
+        </div>
     </div>
 
     <!-- SECTION: Load Thresholds -->
     <div class="dm-section-label">Load Thresholds &amp; Solar Control</div>
     <div class="dm-card">
         <div class="dm-card-header">
-            <div class="dm-kpi-label">&#9889; Voltage Thresholds <span id="thresholdsSolarBadge" style="display:none" class="dm-badge teal">&#9728; Solar active</span></div>
-            <div class="dm-mono" style="font-size:0.75rem;color:var(--text-dim)" id="thresholdsVoltage"></div>
+            <div class="dm-kpi-label">&#9889; Voltage Thresholds <span id="thresholdsSolarBadge"  class="dm-badge teal dm-initially-hidden">&#9728; Solar active</span></div>
+            <div class="dm-mono dm-small-dim"  id="thresholdsVoltage"></div>
         </div>
+        <div class="dm-table-scroll-x" id="thresholdsTableScroll">
         <table class="dm-table dm-table-compact" id="thresholdsTable">
             <thead>
                 <tr>
@@ -244,11 +250,13 @@
                 <tr><td colspan="7" class="dm-mono">Loading...</td></tr>
             </tbody>
         </table>
+        </div>
     </div>
 
     <!-- SECTION: Daily Energy Table -->
     <div class="dm-section-label">Daily Energy — Last 30 Days (kWh)</div>
     <div class="dm-card">
+        <div class="dm-table-scroll-x">
         <table class="dm-table" id="dailyEnergyTable">
             <thead>
                 <tr>
@@ -268,10 +276,14 @@
             </tbody>
             <tfoot id="dailyEnergyFoot"></tfoot>
         </table>
+        </div>
     </div>
+    <details class="dm-card" id="analyticsRawMetrics">
+        <summary class="dm-kpi-label">Technical: last 50 inverter database rows</summary>
     <!-- SECTION: Inverter Metrics (TimescaleDB live) -->
     <div class="dm-section-label">Inverter Metrics — TimescaleDB Live (last 50)</div>
     <div class="dm-card">
+        <div class="dm-table-scroll-x">
         <table class="dm-table" id="inverterMetricsTable">
             <thead>
                 <tr>
@@ -290,7 +302,11 @@
                 <tr><td colspan="9" id="inverterMetricsLoading">Loading...</td></tr>
             </tbody>
         </table>
+        </div>
     </div>
+    </details>
+    <details class="dm-card" id="analyticsRawEvents">
+        <summary class="dm-kpi-label">Technical: raw telemetry events and provenance (last 100)</summary>
     <!-- SECTION: Telemetry events & provenance (Task 0079, read-only) -->
     <div class="dm-section-label">Telemetry Events &amp; Provenance (last 100)</div>
     <div class="dm-card dm-telemetry-events" id="telemetryEventsCard">
@@ -319,6 +335,7 @@
             </table>
         </div>
     </div>
+    </details>
 </main>
 
 

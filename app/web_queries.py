@@ -173,11 +173,33 @@ async def inverter_metrics(database_url):
 
 
 async def telemetry_events(database_url):
-    """Bounded Task 0079 telemetry events. Legacy rows without event_kind are excluded."""
+    """Bounded read-only telemetry, interruption and data-quality events."""
     return await _fetch(database_url, """
                 SELECT time, from_mode, to_mode, battery_soc, metadata
                 FROM power_mode_events
-                WHERE metadata->>'event_kind' IN ('mode_transition', 'significant_payload_change', 'checkpoint')
+                WHERE metadata->>'event_kind' IN (
+                    'mode_transition', 'significant_payload_change', 'checkpoint',
+                    'telemetry_interruption', 'telemetry_recovery',
+                    'dess_api_request_failure', 'database_persistence_failure', 'repeated_payload'
+                )
+                ORDER BY time DESC
+                LIMIT 100
+            """, command_timeout=10)
+
+
+async def operational_events(database_url):
+    """Read-only operator timeline: exclude checkpoints, repeats and power-change noise.
+
+    Important: query FIRST, limit SECOND. Filtering the last 100 generic events
+    on the client can hide an actual mode transition behind routine checkpoints.
+    """
+    return await _fetch(database_url, """
+                SELECT time, from_mode, to_mode, battery_soc, metadata
+                FROM power_mode_events
+                WHERE metadata->>'event_kind' IN (
+                    'mode_transition', 'telemetry_interruption', 'telemetry_recovery',
+                    'dess_api_request_failure', 'database_persistence_failure'
+                )
                 ORDER BY time DESC
                 LIMIT 100
             """, command_timeout=10)
@@ -235,7 +257,7 @@ async def energy_meter_daily(database_url, value):
 
 async def charts_inverter(database_url, value):
     return await _fetch(database_url, """
-                SELECT time, pv_power_w, battery_voltage, output_power_w, working_mode
+                SELECT time, pv_power_w, battery_voltage, battery_soc, output_power_w, working_mode
                 FROM inverter_metrics
                 WHERE time > NOW() - ($1 || ' hours')::interval
                 ORDER BY time

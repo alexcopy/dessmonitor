@@ -85,3 +85,7 @@ ml_data/
 *.jsonl
 
 
+
+# Local development web host (scripts/dev_web.py) and browser acceptance output
+.venv-devweb/
+artifacts/browser-acceptance/

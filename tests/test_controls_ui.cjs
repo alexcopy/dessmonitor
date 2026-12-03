@@ -30,6 +30,9 @@ function setup(fetchImpl, initialStore = {}, withCharts = false) {
     for (const id of ['loadStatus', 'sourceChangesCount', 'solarRangeLabel', 'gridRangeLabel', 'sourceRangeLabel', 'kpi-mode', 'kpi-mode-changes']) {
         elements[id] = { textContent: '', style: {} };
     }
+    elements.telemetryGapSummary = { textContent: '' };
+    elements.telemetryGapDetails = { hidden: true };
+    elements.telemetryGapList = element('ul');
     const chartInstances = [];
     if (withCharts) {
         for (const id of ['outputChart', 'pvChart', 'sourceChart']) elements[id] = element('canvas');
@@ -64,7 +67,7 @@ function setup(fetchImpl, initialStore = {}, withCharts = false) {
     };
     if (withCharts) {
         context.Chart = function (canvas, config) {
-            this.canvas = canvas; this.data = config.data; this.options = config.options;
+            this.canvas = canvas; this.data = config.data; this.options = config.options; this.config = config;
             this.updates = 0; this.destroys = 0; chartInstances.push(this);
         };
         context.Chart.prototype.update = function () { this.updates++; };
@@ -183,6 +186,52 @@ test('charts update in place instead of being destroyed and recreated', async ()
     ui.timers[0].fn(); await tick();
     assert.equal(ui.chartInstances.length, 3);
     assert.ok(ui.chartInstances.every(chart => chart.updates === 1 && chart.destroys === 0));
+});
+
+test('one telemetry gap breaks all chart tracks and preserves genuine zero PV', async () => {
+    const t0 = Date.now() - 35 * 60000;
+    const observations = [
+        row(20, {time: new Date(t0).toISOString(), pv_power_w: 120, working_mode: 'Line Mode'}),
+        row(19, {time: new Date(t0 + 60000).toISOString(), pv_power_w: 80, working_mode: 'Line Mode'}),
+        row(3, {time: new Date(t0 + 26 * 60000).toISOString(), pv_power_w: 0, working_mode: 'Invert Mode'})
+    ];
+    const ui = setup(async () => response(history(observations)), {}, true);
+    await tick();
+    assert.equal(ui.chartInstances.length, 3);
+    const breakX = t0 + 60001;
+    const [output, pv, source] = ui.chartInstances;
+    for (const dataset of output.data.datasets.slice(0, 2)) {
+        assert.ok(dataset.data.some(point => point.x === breakX && point.y === null));
+    }
+    assert.ok(pv.data.datasets[0].data.some(point => point.x === breakX && point.y === null));
+    assert.ok(source.data.datasets[0].data.some(point => point.x === breakX && point.y === null));
+    assert.ok(pv.data.datasets[0].data.some(point => point.x === t0 + 26 * 60000 && point.y === 0),
+        'a measured zero remains distinguishable from a missing-data null');
+    const chartGaps = ui.chartInstances.map(chart => chart.options.plugins.telemetryGaps.gaps);
+    assert.deepEqual(chartGaps[0], chartGaps[1]);
+    assert.deepEqual(chartGaps[1], chartGaps[2]);
+    assert.match(ui.elements.telemetryGapSummary.textContent, /1 interval/);
+    assert.equal(ui.elements.telemetryGapDetails.hidden, false);
+    assert.match(ui.elements.telemetryGapList.children[0].textContent, /No saved samples/);
+    assert.match(ui.elements.telemetryGapList.children[0].textContent, /Connection status unknown/);
+    assert.match(ui.elements.telemetryGapList.children[0].textContent, /25 min 0 s/);
+    const html = fs.readFileSync(path.join(root, 'app/web/templates/controls.html'), 'utf8');
+    assert.match(html, /href="\/controls\/decisions#operational-events"/);
+});
+
+test('routine 5 and 15 minute checkpoint spacing is not marked as telemetry loss', async () => {
+    const t0 = Date.now() - 30 * 60000;
+    const observations = [
+        row(30, {time: new Date(t0).toISOString(), pv_power_w: 120, working_mode: 'Line Mode'}),
+        row(25, {time: new Date(t0 + 5 * 60000).toISOString(), pv_power_w: 100, working_mode: 'Invert Mode'}),
+        row(10, {time: new Date(t0 + 20 * 60000).toISOString(), pv_power_w: 0, working_mode: 'Line Mode'}),
+        row(5, {time: new Date(t0 + 25 * 60000).toISOString(), pv_power_w: 0, working_mode: 'Invert Mode'})
+    ];
+    const ui = setup(async () => response(history(observations)), {}, true);
+    await tick();
+    assert.equal(ui.chartInstances[0].options.plugins.telemetryGaps.gaps.length, 0);
+    assert.match(ui.elements.telemetryGapSummary.textContent, /No long gaps/);
+    assert.equal(ui.elements.telemetryGapDetails.hidden, true);
 });
 
 test('wide transition table has a keyboard accessible horizontal scroll region', () => {

@@ -21,7 +21,8 @@ test('mobile navigation opens, reports expanded state and closes on selection', 
     let ready;
     const document = {getElementById: id => id === 'navHamburger' ? button : id === 'navLinks' ? links : null,
         addEventListener(name, callback) {if (name === 'DOMContentLoaded') ready = callback;}};
-    vm.runInNewContext(source, {document});
+    vm.runInNewContext(source, {document, window: {}, fetch: () => new Promise(() => {}),
+        AbortController, setTimeout: () => 1, clearTimeout: () => {}});
     ready();
     assert.equal(button.attributes['aria-controls'], 'navLinks');
     assert.equal(button.attributes['aria-expanded'], 'false');
