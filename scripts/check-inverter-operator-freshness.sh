@@ -375,9 +375,14 @@ leaked = lambda value: any(s in value for s in (DESS_TS, GTS, DEVICE_TS, '20:00:
 tree = ast.parse(open('run.py', encoding='utf-8').read())
 func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_inverter_provider')
 ns = {'Any': Any, 'inverter_mon': types.SimpleNamespace(last_data=dd),
-      'telemetry_recorder': types.SimpleNamespace(latest_received_at=RECEIPT)}
+      'telemetry_recorder': types.SimpleNamespace(latest_received_at=RECEIPT),
+      # Coordination disabled (production default): no loop is wired.
+      'coordination_wiring': types.SimpleNamespace(loop=None)}
 exec(compile(ast.Module(body=[func], type_ignores=[]), 'run.py', 'exec'), ns)
 row = ns['_inverter_provider']()
+if row.get('coordination_attached') is not False or row.get('sbu_trial_enabled') is not False:
+    fail.append('provider coordination flags with no loop: attached=%r trial=%r'
+                % (row.get('coordination_attached'), row.get('sbu_trial_enabled')))
 if row.get('observed_at') is not None: fail.append('provider observed_at=%r' % row.get('observed_at'))
 if row.get('timestamp_quality') != 'device_time_unverified': fail.append('provider timestamp_quality')
 if row.get('received_at') != RECEIPT.isoformat(): fail.append('provider received_at is not the receipt time')
