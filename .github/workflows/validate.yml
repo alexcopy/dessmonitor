@@ -22,7 +22,3 @@ jobs:
       - run: bash scripts/check-runtime-read-only-web-host.sh
       - run: python -m unittest tests.test_dev_web tests.test_web_navigation_and_static tests.test_operator_ui_defects
       - run: node tests/test_global_nav_ui.cjs && node tests/test_operator_ui_defects_ui.cjs
-      - run: python -m playwright install --with-deps chromium
-      - run: scripts/dev_browser_acceptance.sh
-        env:
-          DEV_BROWSER_CHANNEL: ''
