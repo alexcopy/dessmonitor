@@ -171,10 +171,7 @@
     function setConnectionState(newState) {
         if (connectionState === newState) { return; }
         connectionState = newState;
-        if (dom.navStatusBadge) {
-            dom.navStatusBadge.textContent = STATE_LABELS[newState] || newState;
-            dom.navStatusBadge.className = "dm-badge " + (STATE_CLASSES[newState] || "degraded");
-        }
+        if (newState !== "online" && window.dmNavHealth) window.dmNavHealth.update(null, true);
         if (dom.connectionBadge) {
             dom.connectionBadge.textContent = STATE_LABELS[newState] || newState;
         }
@@ -670,7 +667,7 @@
             var emptyRow = document.createElement("tr");
             var emptyCell = document.createElement("td");
             emptyCell.colSpan = 5;
-            emptyCell.style.cssText = "text-align:center; color:var(--text-dim);";
+            emptyCell.style.textAlign = 'center'; emptyCell.style.color = 'var(--text-dim)';
             emptyCell.textContent = "No loads available";
             emptyRow.appendChild(emptyCell);
             dom.loadsTableBody.appendChild(emptyRow);
@@ -697,9 +694,12 @@
             var isLifeSupport = load.is_life_support === true;
             var freshness = load.freshness || "";
             var isStale = (freshness === "stale");
+            var effective = effectiveLoadState(load);
+            /* Only confirmed states count; offline/unknown never count as ON or OFF. */
+            var confirmedOn = effective.state === "on";
 
-            if (currentlyOn === true) { onCount++; totalActiveW += (observedPowerW !== null ? observedPowerW : configuredWatts); }
-            else if (currentlyOn === false) { offCount++; }
+            if (confirmedOn) { onCount++; totalActiveW += (observedPowerW !== null ? observedPowerW : configuredWatts); }
+            else if (effective.state === "off") { offCount++; }
             else { unknownCount++; }
 
             var tr = document.createElement("tr");
@@ -753,7 +753,7 @@
                 tdName.appendChild(document.createTextNode(" "));
                 var staleSpan = document.createElement("span");
                 staleSpan.className = "dm-badge degraded";
-                staleSpan.style.cssText = "font-size:0.6rem; padding:0.1rem 0.3rem;";
+                staleSpan.style.fontSize = '0.6rem'; staleSpan.style.padding = '0.1rem 0.3rem';
                 staleSpan.textContent = "stale";
                 staleSpan.title = "Observation is stale";
                 tdName.appendChild(staleSpan);
@@ -767,7 +767,26 @@
 
             /* State */
             var tdState = document.createElement("td");
-            if (currentlyOn === true) {
+            if (effective.state === "offline" || effective.state === "unknown") {
+                tr.dataset.currentState = "unknown";
+                tr.dataset.effectiveState = effective.state;
+                var unkSpan = document.createElement("span");
+                unkSpan.className = "dm-state-unknown";
+                var dotUnk = document.createElement("span");
+                dotUnk.className = "dm-state-dot unknown";
+                unkSpan.appendChild(dotUnk);
+                unkSpan.appendChild(document.createTextNode(effective.state === "offline" ? "OFFLINE" : "UNKNOWN"));
+                unkSpan.title = effective.reason;
+                tdState.appendChild(unkSpan);
+                if (effective.lastKnown !== null) {
+                    var lastDiv = document.createElement("div");
+                    lastDiv.className = "dm-last-known";
+                    var age = formatAge(effective.lastKnownAt);
+                    lastDiv.textContent = "last known " + effective.lastKnown.toUpperCase() + (age ? " \u00b7 " + age : "");
+                    if (effective.lastKnownAt) { lastDiv.title = "Last observation: " + effective.lastKnownAt; }
+                    tdState.appendChild(lastDiv);
+                }
+            } else if (currentlyOn === true) {
                 tr.dataset.currentState = "on";
                 var onSpan = document.createElement("span");
                 onSpan.className = "dm-state-on";
@@ -788,6 +807,7 @@
             } else {
                 tr.dataset.currentState = "unknown";
                 tdState.textContent = "\u2014";
+                tdState.title = effective.reason;
                 tdState.style.color = "var(--text-dim)";
             }
             tr.appendChild(tdState);
@@ -799,7 +819,7 @@
             if (observedPowerW !== null) {
                 wattSpan.textContent = observedPowerW.toFixed(1) + " W";
                 wattSpan.title = "Real power from device";
-                if (currentlyOn === true && observedPowerW < configuredWatts * 0.1) {
+                if (confirmedOn && observedPowerW < configuredWatts * 0.1) {
                     wattSpan.classList.add("dm-watt-idle");
                 }
             } else {
@@ -807,10 +827,10 @@
                 wattSpan.classList.add("dm-watt-config");
                 wattSpan.title = "Configured power (no real data)";
             }
-            if (currentlyOn !== true) { wattSpan.classList.add("dm-watt-off"); }
+            if (!confirmedOn) { wattSpan.classList.add("dm-watt-off"); }
             tdPower.appendChild(wattSpan);
             var barW = (observedPowerW !== null) ? observedPowerW : configuredWatts;
-            if (currentlyOn === true && barW > 0) {
+            if (confirmedOn && barW > 0) {
                 var wattBar = document.createElement("div");
                 wattBar.className = "dm-watt-bar";
                 var wattFill = document.createElement("div");
@@ -862,7 +882,7 @@
 
             /* Roles */
             var tdRoles = document.createElement("td");
-            tdRoles.style.cssText = "font-size:0.7rem; color:var(--text-dim); font-family:var(--mono);";
+            tdRoles.style.fontSize = '0.7rem'; tdRoles.style.color = 'var(--text-dim)'; tdRoles.style.fontFamily = 'var(--mono)';
             var roles = load.roles;
             if (Array.isArray(roles) && roles.length > 0) {
                 tdRoles.textContent = roles.join(", ");
@@ -878,7 +898,12 @@
         if (dom.loadsOnBadge) dom.loadsOnBadge.textContent = onCount + " ON";
         if (dom.loadsOffBadge) dom.loadsOffBadge.textContent = offCount + " OFF";
         if (dom.loadsUnknownBadge) dom.loadsUnknownBadge.textContent = unknownCount + " UNK";
-        if (dom.totalLoadWatts) dom.totalLoadWatts.textContent = totalActiveW + " W";
+        if (dom.totalLoadWatts) dom.totalLoadWatts.textContent = (Math.round(totalActiveW * 10) / 10) + " W";
+        if (dom.totalLoadWatts) {
+            dom.totalLoadWatts.title = unknownCount > 0
+                ? "Confirmed ON loads only; " + unknownCount + " load(s) offline/unknown are excluded"
+                : "Confirmed ON loads";
+        }
         if (dom.miniLoads) dom.miniLoads.textContent = onCount + " / " + loads.length;
 
         /* Hidden compatibility fields */
@@ -886,6 +911,150 @@
         if (dom.summaryOnCount) dom.summaryOnCount.textContent = String(onCount);
         if (dom.summaryOffCount) dom.summaryOffCount.textContent = String(offCount);
         if (dom.summaryUnknownCount) dom.summaryUnknownCount.textContent = String(unknownCount);
+    }
+
+    /* -----------------------------------------------------------------------
+     * Effective load state (operator display)
+     * -----------------------------------------------------------------------
+     * A cached ON/OFF is only shown as the current state while the device is
+     * communicating and its observation is current. Offline or unavailable
+     * observations are shown as OFFLINE/UNKNOWN; the cached state is kept as
+     * "last known" with its timestamp. UNKNOWN is never treated as OFF.
+     */
+
+    function effectiveLoadState(load) {
+        var result = { state: "unknown", lastKnown: null, lastKnownAt: null, reason: "no observation" };
+        if (!load || typeof load !== "object") { return result; }
+        result.lastKnown = load.currently_on === true ? "on" : (load.currently_on === false ? "off" : null);
+        result.lastKnownAt = load.observed_at || null;
+        var communication = String(load.communication_status || "").toLowerCase();
+        var freshness = String(load.freshness || "").toLowerCase();
+        var status = String(load.status || "").toLowerCase();
+        if (communication === "offline") {
+            result.state = "offline";
+            result.reason = "device offline";
+        } else if (freshness === "unavailable" || status === "unavailable") {
+            result.state = "unknown";
+            result.reason = "observation unavailable";
+        } else if (result.lastKnown === null) {
+            result.state = "unknown";
+            result.reason = "state not observed";
+        } else {
+            result.state = result.lastKnown;
+            result.reason = "";
+        }
+        return result;
+    }
+
+    function formatAge(isoString) {
+        if (!isoString) { return ""; }
+        var t = new Date(isoString).getTime();
+        if (isNaN(t)) { return ""; }
+        var age = Math.max(0, Math.floor((Date.now() - t) / 1000));
+        if (age < 60) { return age + "s ago"; }
+        if (age < 3600) { return Math.floor(age / 60) + "m ago"; }
+        if (age < 86400) { return Math.floor(age / 3600) + "h ago"; }
+        return Math.floor(age / 86400) + "d ago";
+    }
+
+    /* -----------------------------------------------------------------------
+     * System health (operator labels)
+     * -----------------------------------------------------------------------
+     * The API reports "degraded" whenever the optional control pipeline
+     * (policy, proposal, safety gate, eligibility) is not attached to the
+     * read-only snapshot. That is distinct from inverter telemetry health and
+     * Tuya device communication, so the three are classified separately.
+     * Safety-gate / eligibility BLOCKED and review-required are never
+     * softened: they keep an error/warning badge.
+     */
+
+    var PIPELINE_REASON_LABELS = {
+        "missing-policy-decision": "no policy decision",
+        "missing-command-proposal": "no command proposal",
+        "missing-safety-gate-result": "no safety-gate result",
+        "missing-execution-eligibility": "no execution-eligibility result",
+        "safety-gate-blocked": "safety gate BLOCKED",
+        "execution-eligibility-blocked": "execution eligibility BLOCKED",
+        "review-required": "operator review required"
+    };
+
+    function classifySystemHealth(data) {
+        var snapshot = (data && typeof data === "object" && data.snapshot && typeof data.snapshot === "object")
+            ? data.snapshot : {};
+        var apiStatus = (data && data.status) ? String(data.status) : "";
+        var codes = Array.isArray(snapshot.warnings) ? snapshot.warnings.map(String) : [];
+        var has = function (code) { return codes.indexOf(code) >= 0; };
+
+        var inv = Array.isArray(snapshot.inverter) && snapshot.inverter.length > 0 ? snapshot.inverter[0] : null;
+        var inverter = (inv && typeof inv === "object")
+            ? computeInverterFreshness(inv.observed_at || inv.received_at) : "unavailable";
+
+        var loads = Array.isArray(snapshot.loads) ? snapshot.loads : [];
+        var offline = 0, unknown = 0;
+        for (var i = 0; i < loads.length; i++) {
+            var effective = effectiveLoadState(loads[i]);
+            if (effective.state === "offline") { offline++; } else if (effective.state === "unknown") { unknown++; }
+        }
+        var devices = { total: loads.length, offline: offline, unknown: unknown,
+            reporting: loads.length - offline - unknown };
+
+        var pipeline = "ready";
+        if (has("safety-gate-blocked") || has("execution-eligibility-blocked")) { pipeline = "blocked"; }
+        else if (has("review-required")) { pipeline = "review"; }
+        else if (codes.some(function (c) { return c.indexOf("missing-") === 0; })) { pipeline = "not-attached"; }
+        var pipelineReasons = codes.filter(function (c) { return PIPELINE_REASON_LABELS[c]; })
+            .map(function (c) { return PIPELINE_REASON_LABELS[c]; });
+
+        var badge;
+        if (pipeline === "blocked") { badge = { label: "Blocked", cls: "error" }; }
+        else if (inverter === "unavailable") { badge = { label: "No inverter data", cls: "error" }; }
+        else if (inverter === "stale" || offline > 0 || unknown > 0 || pipeline === "review") {
+            badge = { label: "Degraded", cls: "degraded" };
+        } else if (apiStatus !== "" && apiStatus !== "ok" && apiStatus !== "degraded") {
+            badge = { label: "Degraded", cls: "degraded" };
+        } else { badge = { label: "OK", cls: "ok" }; }
+
+        var lines = [];
+        lines.push({ key: "inverter", cls: inverter === "fresh" ? "ok" : (inverter === "stale" ? "degraded" : "error"),
+            text: "Inverter telemetry: " + (inverter === "fresh" ? "current (DESS receipt)"
+                : inverter === "stale" ? "stale \u2014 last DESS receipt is old"
+                : "unavailable \u2014 no current DESS data") });
+        lines.push({ key: "devices", cls: (offline + unknown) === 0 ? "ok" : "degraded",
+            text: "Device communication: " + (devices.total === 0 ? "no devices configured"
+                : (offline + unknown) === 0 ? "all " + devices.total + " devices reporting"
+                : devices.reporting + " of " + devices.total + " reporting"
+                    + (offline ? ", " + offline + " offline" : "") + (unknown ? ", " + unknown + " unknown" : "")) });
+        var pipelineText = {
+            "ready": "attached",
+            "not-attached": "not attached \u2014 monitoring only, no automatic control decisions on this page",
+            "review": "operator review required",
+            "blocked": "BLOCKED"
+        }[pipeline];
+        lines.push({ key: "pipeline", cls: pipeline === "blocked" ? "error"
+                : (pipeline === "review" ? "degraded" : "neutral"),
+            text: "Control pipeline: " + pipelineText
+                + (pipeline !== "ready" && pipelineReasons.length ? " (" + pipelineReasons.join(", ") + ")" : "") });
+
+        return { inverter: inverter, devices: devices, pipeline: pipeline, badge: badge, lines: lines,
+            rawCodes: codes.concat(Array.isArray(data && data.warnings) ? data.warnings : []) };
+    }
+
+    function renderSystemHealth(data) {
+        var health = classifySystemHealth(data);
+        if (window.dmNavHealth) window.dmNavHealth.update(data, false);
+        if (dom.dashboardWarnings && dom.warningsBody) {
+            dom.dashboardWarnings.classList.remove("is-hidden");
+            dom.warningsBody.textContent = "";
+            for (var i = 0; i < health.lines.length; i++) {
+                var line = document.createElement("div");
+                line.className = "dm-health-line " + health.lines[i].cls;
+                line.dataset.health = health.lines[i].key;
+                line.textContent = health.lines[i].text;
+                dom.warningsBody.appendChild(line);
+            }
+            dom.warningsBody.title = health.rawCodes.length ? "Diagnostic codes: " + health.rawCodes.join(", ") : "";
+        }
+        return health;
     }
 
     /* -----------------------------------------------------------------------
@@ -897,21 +1066,34 @@
         return typeof value === "number" && Number.isFinite(value);
     }
 
+    /* Shared rule for the summary card and the Sensors panel: the best-ranked
+     * water-temperature reading (fresh valid > valid > cached > stale; list
+     * order breaks ties). With no usable reading, the first water-temperature
+     * sensor is selected so its unavailable/invalid state is shown, not hidden. */
+    function waterTemperatureRank(sensor) {
+        if (!isFiniteSensorValue(sensor.value)) { return -1; }
+        if (sensor.status === "valid" && sensor.freshness === "fresh") { return 0; }
+        if (sensor.status === "valid") { return 1; }
+        if (sensor.status === "cached") { return 2; }
+        if (sensor.status === "stale") { return 3; }
+        return -1;
+    }
+
     function selectWaterTemperatureSensor(sensors) {
         if (!Array.isArray(sensors)) { return null; }
         var firstWaterTemperature = null;
-        var preferredStatuses = { valid: true, cached: true, stale: true };
+        var best = null;
+        var bestRank = Infinity;
         for (var i = 0; i < sensors.length; i++) {
             var sensor = sensors[i];
             if (!sensor || typeof sensor !== "object" || sensor.metric !== "water_temperature") {
                 continue;
             }
             if (firstWaterTemperature === null) { firstWaterTemperature = sensor; }
-            if (isFiniteSensorValue(sensor.value) && preferredStatuses[sensor.status]) {
-                return sensor;
-            }
+            var rank = waterTemperatureRank(sensor);
+            if (rank >= 0 && rank < bestRank) { best = sensor; bestRank = rank; }
         }
-        return firstWaterTemperature;
+        return best || firstWaterTemperature;
     }
 
     function formatSensorReading(sensor) {
@@ -977,7 +1159,7 @@
             emptyBody.className = "dm-sensor-body";
             var emptyDesc = document.createElement("div");
             emptyDesc.className = "dm-sensor-desc";
-            emptyDesc.style.cssText = "text-align:center; padding:1rem;";
+            emptyDesc.style.textAlign = 'center'; emptyDesc.style.padding = '1rem';
             emptyDesc.textContent = "No sensors available";
             emptyBody.appendChild(emptyDesc);
             emptyDiv.appendChild(emptyBody);
@@ -1001,6 +1183,8 @@
 
             var sensorDiv = document.createElement("div");
             sensorDiv.className = "dm-sensor";
+            var isSummarySource = sensor === selectedWaterTemperature;
+            if (isSummarySource) { sensorDiv.dataset.summarySource = "water-temperature"; }
 
             /* Icon */
             var iconDiv = document.createElement("div");
@@ -1026,11 +1210,18 @@
 
             /* Freshness/status row */
             var metaDiv = document.createElement("div");
-            metaDiv.style.cssText = "margin-top:0.3rem; display:flex; gap:0.4rem; align-items:center;";
+            metaDiv.style.marginTop = '0.3rem'; metaDiv.style.display = 'flex'; metaDiv.style.gap = '0.4rem'; metaDiv.style.alignItems = 'center';
             var statusSpan = document.createElement("span");
             statusSpan.className = "dm-freshness " + formatted.cssClass;
             statusSpan.textContent = formatted.statusLabel;
             metaDiv.appendChild(statusSpan);
+            if (isSummarySource) {
+                var summaryTag = document.createElement("span");
+                summaryTag.className = "dm-freshness neutral";
+                summaryTag.textContent = "summary";
+                summaryTag.title = "This reading is shown on the Water Temp summary card";
+                metaDiv.appendChild(summaryTag);
+            }
             bodyDiv.appendChild(metaDiv);
             sensorDiv.appendChild(bodyDiv);
 
@@ -1268,6 +1459,7 @@
      */
 
     function renderUnavailable() {
+        if (window.dmNavHealth) window.dmNavHealth.update(null, false);
         if (dom.dashboardUnavailable) dom.dashboardUnavailable.classList.remove("is-hidden");
         if (dom.dashboardContent) dom.dashboardContent.classList.add("is-hidden");
     }
@@ -1292,13 +1484,9 @@
         /* Startup reset */
         renderStartupReset(snapshot);
 
-        /* Warnings */
-        if (data.warnings && Array.isArray(data.warnings) && data.warnings.length > 0) {
-            if (dom.dashboardWarnings) dom.dashboardWarnings.classList.remove("is-hidden");
-            if (dom.warningsBody) dom.warningsBody.textContent = data.warnings.join("; ");
-        } else {
-            if (dom.dashboardWarnings) dom.dashboardWarnings.classList.add("is-hidden");
-        }
+        /* System health: inverter telemetry, device communication and control
+           pipeline are shown separately with operator labels (raw codes in tooltip). */
+        renderSystemHealth(data);
 
         /* Loads table */
         renderLoadsTable(snapshot);
@@ -1360,7 +1548,6 @@
             .catch(function (error) {
                 clearTimeout(timeoutId);
                 currentAbortController = null;
-                if (error && error.name === "AbortError") { return; }
                 handleNetworkError(error);
                 scheduleNextPoll(computeDelay());
             });
@@ -1371,18 +1558,16 @@
         lastSuccessfulResponseTime = Date.now();
         lastSnapshot = data;
         clearStaleTimers();
-        var apiStatus = (data && data.status) ? String(data.status) : "";
-        if (apiStatus === "degraded" || apiStatus === "blocked") {
-            setConnectionState("degraded");
-        } else {
-            setConnectionState("online");
-        }
+        /* The connection itself succeeded; the nav badge then shows the
+           classified system health (renderSystemHealth), not the raw API status. */
+        setConnectionState("online");
         renderSnapshot(data);
         updateLastRefresh();
         startStaleTimers();
     }
 
     function handleHttpError(status) {
+        if (window.dmNavHealth) window.dmNavHealth.update(null, true);
         consecutiveFailures++;
         if (status >= 400 && status < 500) {
             if (lastSnapshot && connectionState === "online") { setConnectionState("degraded"); }
@@ -1392,6 +1577,7 @@
     }
 
     function handleNetworkError(/* error */) {
+        if (window.dmNavHealth) window.dmNavHealth.update(null, true);
         consecutiveFailures++;
         if (consecutiveFailures >= MAX_CONSECUTIVE_BACKOFF) { setConnectionState("offline"); }
     }
@@ -1475,6 +1661,13 @@
     /* The Controls page hosts the winter diagnostic panel; reuse this renderer there. */
     if (typeof window !== "undefined") {
         window.dessmonitorWinterDiagnostics = { render: renderWinterDiagnostics };
+        /* Pure display rules, exposed for the JS unit tests. */
+        window.dessmonitorDashboardModel = {
+            effectiveLoadState: effectiveLoadState,
+            selectWaterTemperatureSensor: selectWaterTemperatureSensor,
+            formatSensorReading: formatSensorReading,
+            classifySystemHealth: classifySystemHealth
+        };
     }
 
     if (document.readyState === "loading") {

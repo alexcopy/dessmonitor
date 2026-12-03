@@ -51,7 +51,7 @@
     </div>
 
     <!-- Load status / error -->
-    <p id="loadStatus" class="dm-mono" role="status" aria-live="polite" style="color:var(--text-dim);margin-bottom:1rem">Loading…</p>
+    <p id="loadStatus" class="dm-mono dm-load-status" role="status" aria-live="polite" >Loading…</p>
 
     <!-- ── KPI strip ──────────────────────────────────────────── -->
     <div class="dm-kpi-strip">
@@ -177,7 +177,7 @@
             <span class="dm-section-label-note">controls where battery charging may come from · <span id="sourceRangeLabel">24h</span></span>
         </h2>
         <div class="dm-card">
-            <div class="dm-chart-wrap" style="height:110px">
+            <div class="dm-chart-wrap dm-chart-110" >
                 <canvas id="sourceChart" class="dm-chart-canvas"
                     aria-label="Charger source for selected range"></canvas>
             </div>
@@ -195,7 +195,7 @@
                 <span class="dm-section-label-note" id="solarRangeLabel">24h</span>
             </h2>
             <div class="dm-card">
-                <div class="dm-chart-wrap" style="height:200px">
+                <div class="dm-chart-wrap dm-chart-200" >
                     <canvas id="outputChart" class="dm-chart-canvas"
                         aria-label="Battery voltage and observed inverter output mode"></canvas>
                 </div>
@@ -209,7 +209,7 @@
                 <span class="dm-section-label-note" id="gridRangeLabel">24h</span>
             </h2>
             <div class="dm-card">
-                <div class="dm-chart-wrap" style="height:200px">
+                <div class="dm-chart-wrap dm-chart-200" >
                     <canvas id="pvChart" class="dm-chart-canvas"
                         aria-label="PV power"></canvas>
                 </div>
@@ -248,7 +248,7 @@
                         </tr>
                     </thead>
                     <tbody id="eventsBody">
-                        <tr><td colspan="10" class="dm-mono" style="color:var(--text-dim);text-align:center">Loading…</td></tr>
+                        <tr><td colspan="10" class="dm-mono dm-centered-dim" >Loading…</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -272,7 +272,7 @@
                         <th>Bat V</th><th>PV</th><th>Duration</th>
                     </tr></thead>
                     <tbody id="significantEventsBody">
-                        <tr><td colspan="7" class="dm-mono" style="color:var(--text-dim);text-align:center">Loading…</td></tr>
+                        <tr><td colspan="7" class="dm-mono dm-centered-dim" >Loading…</td></tr>
                     </tbody>
                 </table>
             </div>

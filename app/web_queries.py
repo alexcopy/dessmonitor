@@ -257,7 +257,7 @@ async def energy_meter_daily(database_url, value):
 
 async def charts_inverter(database_url, value):
     return await _fetch(database_url, """
-                SELECT time, pv_power_w, battery_voltage, output_power_w, working_mode
+                SELECT time, pv_power_w, battery_voltage, battery_soc, output_power_w, working_mode
                 FROM inverter_metrics
                 WHERE time > NOW() - ($1 || ' hours')::interval
                 ORDER BY time

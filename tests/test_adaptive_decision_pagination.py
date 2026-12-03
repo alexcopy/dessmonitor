@@ -141,6 +141,9 @@ class DecisionPaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload['decisions'][10036]['evaluation_id'],'10036')
 
     async def test_interrupted_export_closes_nested_async_iterator(self):
+        # The export is built completely before a response is sent: a database
+        # iteration that stalls is bounded by a timeout, the nested iterator is
+        # closed, and no partial 200 download is produced.
         closed=[]
         async def stream(_url,_days):
             try:
@@ -149,12 +152,10 @@ class DecisionPaginationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 closed.append(True)
         with patch.object(web_routes,'_check_auth',return_value=(True,'u')), patch.dict('os.environ',{'DATABASE_URL':'synthetic'}), \
-             patch.object(web_queries,'stream_decisions',side_effect=stream):
+             patch.object(web_queries,'stream_decisions',side_effect=stream), \
+             patch.object(web_routes,'DECISION_EXPORT_TIMEOUT_SECONDS',0.05):
             response=await self.export(object())
-            iterator=response.body_iterator
-            await iterator.__anext__()
-            await iterator.__anext__()
-            await iterator.aclose()
+        self.assertEqual(response.status_code,503)
         self.assertEqual(closed,[True])
 
 @unittest.skipUnless(__import__('os').environ.get('DECISION_PAGINATION_LOCAL_POSTGRES') == '1', 'requires disposable pagination PostgreSQL')

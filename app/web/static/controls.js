@@ -277,7 +277,7 @@
             var empty = document.createElement('tr'), emptyCell = document.createElement('td');
             emptyCell.colSpan = 10;
             emptyCell.className = 'dm-mono';
-            emptyCell.style.cssText = 'color:var(--text-dim);text-align:center';
+            emptyCell.style.color = 'var(--text-dim)'; emptyCell.style.textAlign = 'center';
             emptyCell.textContent = 'No observed output-mode transitions in this period.';
             empty.appendChild(emptyCell);
             body.appendChild(empty);

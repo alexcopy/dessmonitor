@@ -1,0 +1,28 @@
+name: Web validation
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev-web.txt
+      - run: bash scripts/check-web-authentication.sh
+      - run: bash scripts/check-web-dashboard.sh
+      - run: bash scripts/check-web-control-state-provider.sh
+      - run: bash scripts/check-runtime-read-only-web-host.sh
+      - run: python -m unittest tests.test_dev_web tests.test_web_navigation_and_static tests.test_operator_ui_defects
+      - run: node tests/test_global_nav_ui.cjs && node tests/test_operator_ui_defects_ui.cjs
+      - run: python -m playwright install --with-deps chromium
+      - run: scripts/dev_browser_acceptance.sh
+        env:
+          DEV_BROWSER_CHANNEL: ''

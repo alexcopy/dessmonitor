@@ -19,12 +19,14 @@ import hashlib
 import hmac
 import json
 import os
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.templating import Jinja2Templates
 
 from app import web_queries
@@ -41,6 +43,7 @@ from app.web_auth import (
     verify_password,
 )
 from app.device_initializer import DeviceInitializer
+from app.web_data_sources import WebDataSources
 from shared_state.shared_state import shared_state
 
 # ---------------------------------------------------------------------------
@@ -168,6 +171,58 @@ def _worker_health_from_v2(journal, latest, *, enabled):
         'confidence': latest.get('confidence'), 'reason_codes': latest.get('reason_codes') or [],
         'worker_count': len(workers), 'failing_workers': sum(1 for row in workers if row.get('status') == 'failing'),
     }
+
+
+#: Decision export limits. The export is fully built (spooled) before any
+#: response is sent, so a database failure can never produce a truncated
+#: download advertised as successful.
+DECISION_EXPORT_MAX_BYTES = 64 * 1024 * 1024        # hard cap on the JSON document
+DECISION_EXPORT_MEMORY_BYTES = 4 * 1024 * 1024      # spooled to a temp file beyond this
+DECISION_EXPORT_TIMEOUT_SECONDS = 120.0             # bound on the database iteration
+DECISION_EXPORT_CHUNK_BYTES = 64 * 1024
+
+
+class DecisionExportTooLarge(Exception):
+    """The export would exceed ``DECISION_EXPORT_MAX_BYTES``."""
+
+
+async def _spool_decision_export(iterator: Any, max_bytes: int) -> tuple[Any, int]:
+    """Write the complete export JSON to a bounded spool; return (file, size).
+
+    Raises on any database/iteration/encoding failure or when the size cap is
+    exceeded; the spool is closed in that case. The nested iterator is always
+    closed.
+    """
+    spool = tempfile.SpooledTemporaryFile(max_size=DECISION_EXPORT_MEMORY_BYTES, mode="w+b")  # noqa: SIM115
+    size = 0
+
+    def write(chunk: bytes) -> None:
+        nonlocal size
+        size += len(chunk)
+        if size > max_bytes:
+            raise DecisionExportTooLarge()
+        spool.write(chunk)
+
+    try:
+        try:
+            write(b'{"decisions":[')
+            first = True
+            async for row in iterator:
+                entry = _decision_export(json.loads(row['entry']))
+                if not first:
+                    write(b',')
+                first = False
+                write(json.dumps(entry, separators=(',', ':')).encode())
+            write(b']}')
+        finally:
+            close = getattr(iterator, 'aclose', None)
+            if close is not None:
+                await close()
+        spool.seek(0)
+        return spool, size
+    except BaseException:
+        spool.close()
+        raise
 
 
 def _decision_export(entry):
@@ -326,6 +381,42 @@ def _worker_health_from_journal(latest, *, enabled, unavailable_reason=None):
     }
 
 
+class _ProductionQueries:
+    """Resolve ``app.web_queries`` functions at call time (patch-friendly)."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(web_queries, name)
+
+
+def _production_data_sources() -> WebDataSources:
+    """The production read sources: identical to the previous direct reads.
+
+    Every callable resolves the same module globals / environment variables
+    at call time that the routes previously read inline.
+    """
+    return WebDataSources(
+        queries=_ProductionQueries(),
+        database_url=lambda: os.environ.get("DATABASE_URL"),
+        device_manager=lambda: DeviceInitializer().device_manager,
+        state=lambda: shared_state,
+        devices_config=lambda: DeviceInitializer.read_devices_config(
+            os.environ.get("DEVICE_CONFIG_PATH", "devices.yaml")),
+        charge_policy=lambda: DeviceInitializer.read_charge_policy_config(
+            DeviceInitializer._resolve_config_path(None)),
+        overload_log_path=lambda: os.environ.get("IMPORTANT_LOG_PATH", "/app/logs/important.log"),
+        adaptive_worker_enabled=lambda: _adaptive_worker_enabled(),
+        writes_enabled=True,
+    )
+
+
+_WRITES_DISABLED_DETAIL = "State-changing routes are disabled on this host."
+
+
+def _writes_disabled_response() -> JSONResponse:
+    return JSONResponse({"detail": _WRITES_DISABLED_DETAIL}, status_code=403,
+                        headers={"Cache-Control": "no-store"})
+
+
 # ---------------------------------------------------------------------------
 # Route factory
 # ---------------------------------------------------------------------------
@@ -334,6 +425,7 @@ def _worker_health_from_journal(latest, *, enabled, unavailable_reason=None):
 def create_auth_router(
     config: WebAuthConfig,
     throttler: LoginThrottle,
+    data_sources: WebDataSources | None = None,
 ) -> APIRouter:
     """Create a FastAPI APIRouter with auth routes.
 
@@ -343,10 +435,14 @@ def create_auth_router(
     Args:
         config: The loaded authentication configuration.
         throttler: The login throttler instance.
+        data_sources: Optional injected read sources. ``None`` (production)
+            uses the database, configuration files and shared state exactly
+            as before.
 
     Returns:
         An ``APIRouter`` with auth-related routes.
     """
+    sources = data_sources if data_sources is not None else _production_data_sources()
     router = APIRouter()
 
     # -- /healthz -------------------------------------------------------
@@ -584,7 +680,7 @@ def create_auth_router(
                 cursor_payload = _decode_battery_observation_cursor(cursor, secret, days)
             except ValueError:
                 return JSONResponse({"detail": "Invalid cursor"}, status_code=422)
-        database_url = os.environ.get("DATABASE_URL")
+        database_url = sources.database_url()
         if not database_url:
             return JSONResponse({"detail": "Battery observations unavailable"}, status_code=503,
                                 headers={"Cache-Control": "no-store"})
@@ -596,7 +692,7 @@ def create_auth_router(
             else:
                 lower, upper = cursor_payload['lower'], cursor_payload['upper']
                 after_time = cursor_payload['after_time']
-            rows = await web_queries.battery_observations(database_url, lower, upper, limit + 1, after_time,
+            rows = await sources.queries.battery_observations(database_url, lower, upper, limit + 1, after_time,
                                                           context_rows=GRID_CONTEXT_ROWS)
             # In-range rows decide paging; context rows (older, possibly below the
             # range) only feed derivation and are never rendered or counted.
@@ -649,18 +745,18 @@ def create_auth_router(
                 cursor_payload = _decode_decision_cursor(cursor, secret, days)
             except ValueError:
                 return JSONResponse({"detail": "Invalid cursor"}, status_code=422)
-        enabled = _adaptive_worker_enabled()
-        database_url = os.environ.get("DATABASE_URL")
+        enabled = sources.adaptive_worker_enabled()
+        database_url = sources.database_url()
         if not database_url:
             return JSONResponse({"decisions": [], "worker_health": _worker_health_from_journal(
                 None, enabled=enabled, unavailable_reason='DATABASE_URL_UNAVAILABLE'),
                 "has_more": False, "next_cursor": None, "latest_decision": None},
                 headers={"Cache-Control": "no-store"})
         try:
-            journal = await web_queries.journal_v2_status(database_url)
+            journal = await sources.queries.journal_v2_status(database_url)
             v2_active = journal.get('mode') == 'v2'
             # In v2 mode the latest evaluation comes only from v2; a v1 row is never shown as current.
-            latest_row = None if v2_active else await web_queries.latest_decision(database_url)
+            latest_row = None if v2_active else await sources.queries.latest_decision(database_url)
             secret = getattr(config, 'session_secret', None) or os.environ.get('WEB_AUTH_SESSION_SECRET', '')
             if not secret:
                 raise RuntimeError('Cursor signing is not configured')
@@ -671,7 +767,7 @@ def create_auth_router(
             else:
                 lower_bound, upper_bound = cursor_payload['lower'], cursor_payload['upper']
                 after_time, after_id = cursor_payload['after_time'], cursor_payload['after_id']
-            rows = await web_queries.decision_journal(database_url, lower_bound, upper_bound, limit + 1,
+            rows = await sources.queries.decision_journal(database_url, lower_bound, upper_bound, limit + 1,
                 after_time, after_id)
             has_more = len(rows) > limit
             rows = rows[:limit]
@@ -712,29 +808,36 @@ def create_auth_router(
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         if days not in (1, 2, 7):
             return JSONResponse({"detail": "Invalid range"}, status_code=422)
-        database_url = os.environ.get("DATABASE_URL")
+        database_url = sources.database_url()
         if not database_url:
             return JSONResponse({"detail": "Decision journal unavailable"}, status_code=503)
 
-        async def body():
-            yield b'{"decisions":['
-            first = True
-            iterator = web_queries.stream_decisions(database_url, days).__aiter__()
-            try:
-                async for row in iterator:
-                    entry = _decision_export(json.loads(row['entry']))
-                    if not first:
-                        yield b','
-                    first = False
-                    yield json.dumps(entry, separators=(',', ':')).encode()
-            finally:
-                close = getattr(iterator, 'aclose', None)
-                if close is not None:
-                    await close()
-            yield b']}'
+        # Build the whole document first (bounded memory, then temp file, with a
+        # size cap and a time bound); only a complete export is sent as 200.
+        try:
+            iterator = sources.queries.stream_decisions(database_url, days).__aiter__()
+            spool, size = await asyncio.wait_for(
+                _spool_decision_export(iterator, DECISION_EXPORT_MAX_BYTES), DECISION_EXPORT_TIMEOUT_SECONDS)
+        except DecisionExportTooLarge:
+            return JSONResponse({"detail": "Decision export is too large; choose a shorter range"},
+                                status_code=413, headers={"Cache-Control": "no-store"})
+        except Exception:  # noqa: BLE001 - any database/iteration/encoding failure: no partial export
+            return JSONResponse({"detail": "Decision journal unavailable; no export was produced"},
+                                status_code=503, headers={"Cache-Control": "no-store"})
 
-        return StreamingResponse(body(), media_type="application/json",
-            headers={"Cache-Control": "no-store", "Content-Disposition": "attachment; filename=adaptive-decisions.json"})
+        async def body():
+            try:
+                while True:
+                    chunk = spool.read(DECISION_EXPORT_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                spool.close()
+
+        return StreamingResponse(body(), media_type="application/json", background=BackgroundTask(spool.close),
+            headers={"Cache-Control": "no-store", "Content-Length": str(size),
+                     "Content-Disposition": "attachment; filename=adaptive-decisions.json"})
 
     # -- /settings GET --------------------------------------------------
 
@@ -759,11 +862,8 @@ def create_auth_router(
         if not valid:
             return JSONResponse({"detail": "Not authenticated"}, status_code=401)
         try:
-            policy = await asyncio.to_thread(
-                DeviceInitializer.read_charge_policy_config,
-                DeviceInitializer._resolve_config_path(None),
-            )
-            return JSONResponse({"policy": policy, "status": shared_state.get("charge_policy_status", {})})
+            policy = await asyncio.to_thread(sources.charge_policy)
+            return JSONResponse({"policy": policy, "status": sources.state().get("charge_policy_status", {})})
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         except OSError:
@@ -774,6 +874,8 @@ def create_auth_router(
         valid, _ = _check_auth(request)
         if not valid:
             return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+        if not sources.writes_enabled:
+            return _writes_disabled_response()
         try:
             body = await request.json()
         except ValueError:
@@ -788,7 +890,7 @@ def create_auth_router(
                 DeviceInitializer.write_charge_policy_config,
                 DeviceInitializer._resolve_config_path(None), body.get("policy"),
             )
-            return JSONResponse({"policy": policy, "status": shared_state.get("charge_policy_status", {})})
+            return JSONResponse({"policy": policy, "status": sources.state().get("charge_policy_status", {})})
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         except OSError:
@@ -820,9 +922,7 @@ def create_auth_router(
         if not valid:
             return JSONResponse({"detail": "Not authenticated"}, status_code=401)
         try:
-            import os
-            config_path = os.environ.get("DEVICE_CONFIG_PATH", "devices.yaml")
-            devices = DeviceInitializer.read_devices_config(config_path)
+            devices = sources.devices_config()
             return JSONResponse({"devices": devices})
         except Exception as exc:
             return JSONResponse({"detail": str(exc)}, status_code=500)
@@ -835,6 +935,8 @@ def create_auth_router(
         valid, _ = _check_auth(request)
         if not valid:
             return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+        if not sources.writes_enabled:
+            return _writes_disabled_response()
 
         # CSRF check
         body = await request.json()
@@ -862,6 +964,8 @@ def create_auth_router(
         valid, _ = _check_auth(request)
         if not valid:
             return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+        if not sources.writes_enabled:
+            return _writes_disabled_response()
 
         try:
             body = await request.json()
@@ -883,7 +987,8 @@ def create_auth_router(
         if duration_hours < 0 or duration_hours > 24:
             return JSONResponse({"detail": "duration_hours must be between 0 and 24"}, status_code=400)
 
-        dev_mgr = DeviceInitializer().device_manager
+        dev_mgr = sources.device_manager()
+        shared_state = sources.state()
         dev = next((d for d in dev_mgr.get_devices() if str(getattr(d, "id", "")) == str(device_id)), None)
         if dev is None:
             return JSONResponse({"detail": "Device not found"}, status_code=404)
@@ -936,6 +1041,7 @@ def create_auth_router(
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
 
+        shared_state = sources.state()
         override = shared_state.get(f"device_override_{device_id}")
         if not isinstance(override, dict):
             return JSONResponse({"mode": "auto"})
@@ -961,7 +1067,7 @@ def create_auth_router(
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
             try:
-                records = await web_queries.sqlite_energy_daily(days)
+                records = await sources.queries.sqlite_energy_daily(days)
             except FileNotFoundError:
                 return JSONResponse({"detail": "SQLite DB not found"}, status_code=503)
             rows = []
@@ -996,17 +1102,16 @@ def create_auth_router(
     @router.get("/api/energy/daily/balance")
     async def api_energy_daily_balance(request: Request, days: int = 30) -> Any:
         """Return mode-split daily energy in kWh from TimescaleDB."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         if not 1 <= days <= 366:
             return JSONResponse({"detail": "days must be between 1 and 366"}, status_code=422)
-        db_url = os.environ.get("DATABASE_URL")
+        db_url = sources.database_url()
         if not db_url:
             return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
         try:
-            rows = await web_queries.energy_daily_balance(db_url, days)
+            rows = await sources.queries.energy_daily_balance(db_url, days)
             data = [{
                 "day": str(r["day"]),
                 **{key: float(r[key] or 0) for key in (
@@ -1023,15 +1128,14 @@ def create_auth_router(
     @router.get("/api/inverter/metrics")
     async def api_inverter_metrics(request: Request) -> Any:
         """Return last 50 inverter_metrics rows from TimescaleDB."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.inverter_metrics(db_url)
+            rows = await sources.queries.inverter_metrics(db_url)
             data = []
             for r in rows:
                 data.append({
@@ -1062,13 +1166,13 @@ def create_auth_router(
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        db_url = os.environ.get("DATABASE_URL")
+        db_url = sources.database_url()
         if not db_url:
             return JSONResponse({"detail": "DATABASE_URL not set", "persistence_status": "unavailable"},
                                 status_code=503)
         try:
-            rows = await (web_queries.operational_events(db_url) if operator_only
-                          else web_queries.telemetry_events(db_url))
+            rows = await (sources.queries.operational_events(db_url) if operator_only
+                          else sources.queries.telemetry_events(db_url))
         except Exception:
             return JSONResponse({"detail": "telemetry events unavailable", "persistence_status": "degraded"},
                                 status_code=500)
@@ -1088,11 +1192,10 @@ def create_auth_router(
     @router.get("/api/overload/alert")
     async def api_overload_alert(request: Request) -> Any:
         """Return current overload alert level from shared_state."""
-        from shared_state.shared_state import shared_state as _ss
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        alert = _ss.get("overload_alert") or {"level": "ok"}
+        alert = sources.state().get("overload_alert") or {"level": "ok"}
         return JSONResponse(alert)
 
 
@@ -1100,15 +1203,14 @@ def create_auth_router(
     @router.get("/api/energy/devices/today")
     async def api_energy_devices_today(request: Request) -> Any:
         """Return per-device energy consumed today from TimescaleDB device_metrics."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.energy_devices_today(db_url)
+            rows = await sources.queries.energy_devices_today(db_url)
             data = []
             for r in rows:
                 # Prefer add_ele delta from dedicated counter table (reliable across pod restarts)
@@ -1133,13 +1235,12 @@ def create_auth_router(
     @router.get("/api/overload/events")
     async def api_overload_events(request: Request) -> Any:
         """Return today overload events from important.log."""
-        import os
         from datetime import date
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            log_path = os.environ.get("IMPORTANT_LOG_PATH", "/app/logs/important.log")
+            log_path = sources.overload_log_path()
             today = date.today().isoformat()
             events = []
             with open(log_path, encoding="utf-8", errors="ignore") as f:
@@ -1164,15 +1265,14 @@ def create_auth_router(
     @router.get("/api/energy/meter/daily")
     async def api_energy_meter_daily(request: Request, days: int = 30) -> Any:
         """Return daily energy consumption from device_daily_energy aggregate."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.energy_meter_daily(db_url, str(days))
+            rows = await sources.queries.energy_meter_daily(db_url, str(days))
             data = []
             for r in rows:
                 data.append({
@@ -1191,21 +1291,22 @@ def create_auth_router(
     @router.get("/api/charts/inverter")
     async def api_charts_inverter(request: Request, hours: int = 24) -> Any:
         """Return inverter_metrics series for the last N hours from TimescaleDB."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.charts_inverter(db_url, str(hours))
+            rows = await sources.queries.charts_inverter(db_url, str(hours))
             data = []
             for r in rows:
                 data.append({
                     "time": r["time"].isoformat(),
                     "pv_power_w": r["pv_power_w"],
                     "battery_voltage": r["battery_voltage"],
+                    # Reported SOC (%), None when the inverter did not report it; never derived from voltage.
+                    "battery_soc": r["battery_soc"],
                     "output_power_w": r["output_power_w"],
                     "working_mode": r["working_mode"],
                 })
@@ -1218,15 +1319,14 @@ def create_auth_router(
     @router.get("/api/charts/hourly-load")
     async def api_charts_hourly_load(request: Request, hours: int = 24) -> Any:
         """Return hourly average load profile from device_metrics (TimescaleDB)."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.charts_hourly_load(db_url, str(hours))
+            rows = await sources.queries.charts_hourly_load(db_url, str(hours))
             data = []
             for r in rows:
                 data.append({
@@ -1247,11 +1347,10 @@ def create_auth_router(
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            from app.device_initializer import DeviceInitializer
-            from app.devices.relay_channel_device import classify_projection_kind, DeviceProjectionKind
-            from shared_state.shared_state import shared_state
+            from app.web_data_sources import is_load_device
+            shared_state = sources.state()
             HARD_FLOOR = 25.0
-            dev_mgr = DeviceInitializer().device_manager
+            dev_mgr = sources.device_manager()
             battery_v = shared_state.get("battery_voltage")
             clouds = shared_state.get("forecast_clouds_pct")
             sunrise = shared_state.get("sunrise_hour") or 6
@@ -1261,8 +1360,7 @@ def create_auth_router(
             solar_period = (sunrise <= now_h < max(sunrise, sunset - 3)) and clouds is not None and float(clouds) < 50
             devices = []
             for dev in dev_mgr.get_devices():
-                proj = classify_projection_kind(dev.device_type)
-                if proj != DeviceProjectionKind.LOAD:
+                if not is_load_device(dev.device_type):
                     continue
                 if not getattr(dev, "enabled", True):
                     continue
@@ -1301,15 +1399,14 @@ def create_auth_router(
     @router.get("/api/charts/weather")
     async def api_charts_weather(request: Request, hours: int = 24) -> Any:
         """Return temperature and humidity from weather_data."""
-        import os
         auth_ok, _ = _check_auth(request)
         if not auth_ok:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
-            rows = await web_queries.charts_weather(db_url, str(hours))
+            rows = await sources.queries.charts_weather(db_url, str(hours))
             data = [{"time": r["time"].isoformat(),
                      "temp": float(r["ambient_temp"]) if r["ambient_temp"] else None,
                      "humidity": float(r["humidity"]) if r["humidity"] else None}
@@ -1329,13 +1426,13 @@ def create_auth_router(
         if not 1 <= days <= 30:
             return JSONResponse({"detail": "days must be between 1 and 30"}, status_code=422)
         try:
-            db_url = os.environ.get("DATABASE_URL")
+            db_url = sources.database_url()
             if not db_url:
                 return JSONResponse({"detail": "DATABASE_URL not set"}, status_code=503)
             as_of = datetime.now(timezone.utc)
             window_start = as_of - timedelta(days=days)
             summary_start = as_of - timedelta(days=1)
-            rows = await web_queries.charge_history(db_url, window_start, as_of)
+            rows = await sources.queries.charge_history(db_url, window_start, as_of)
             # Legacy name: this is the earliest collection time, not verified device time.
             verified_since = rows[0]['verified_since'] if rows else None
             rows = [row for row in rows if row['time'] is not None]

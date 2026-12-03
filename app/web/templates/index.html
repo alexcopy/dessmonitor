@@ -262,9 +262,9 @@
                 <div>
                     <div class="dm-energy-label">Grid Today</div>
                     <div class="dm-energy-val" id="energy-grid">—</div>
-                    <div class="dm-energy-sub" id="energy-grid-charge" style="display:none">
-                        <span class="dm-text-dim" style="font-size:0.7rem">&#8593; charge: </span>
-                        <span id="energy-grid-charge-val" style="font-size:0.75rem;color:var(--text-dim)">—</span>
+                    <div class="dm-energy-sub dm-initially-hidden" id="energy-grid-charge" >
+                        <span class="dm-text-dim dm-small-text" >&#8593; charge: </span>
+                        <span id="energy-grid-charge-val"  class="dm-small-dim">—</span>
                     </div>
                 </div>
             </div>
@@ -321,6 +321,7 @@
                     </div>
                 </div>
 
+                <div class="dm-table-scroll-x" id="loadsTableScroll">
                 <table class="dm-table">
                     <thead>
                         <tr>
@@ -338,13 +339,14 @@
                     </tbody>
                     <tfoot>
                         <tr>
-                            <td colspan="2" class="dm-tfoot-label">Total active load</td>
+                            <td colspan="2" class="dm-tfoot-label">Total confirmed active load</td>
                             <td colspan="2" class="dm-tfoot-val">
                                 <span class="dm-total-watts" id="total-load-watts">—</span>
                             </td>
                         </tr>
                     </tfoot>
                 </table>
+                </div>
             </div>
 
             <!-- SENSORS PANEL -->

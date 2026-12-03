@@ -633,6 +633,8 @@ html, body { font-size: 15px; }
   gap: 1rem;
   margin-top: 1.5rem;
 }
+/* Let grid cells shrink so wide tables scroll inside their card, not the page. */
+.dm-bottom-row > * { min-width: 0; }
 
 /* ═══════════════════════════════════════════════════════════════
    LOADS TABLE
@@ -713,6 +715,28 @@ html, body { font-size: 15px; }
 .dm-state-dot       { width: 6px; height: 6px; border-radius: 50%; }
 .dm-state-dot.on    { background: var(--green); }
 .dm-state-dot.off   { background: var(--text-dim); }
+
+/* Offline / unknown load: never green, never counted as ON or OFF. */
+.dm-state-unknown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  background: var(--amber-dim);
+  color: var(--amber);
+  border-radius: 4px;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+  font-family: var(--mono);
+  font-weight: 700;
+}
+.dm-state-dot.unknown { background: var(--amber); }
+.dm-last-known {
+  margin-top: 0.2rem;
+  font-size: 0.65rem;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
 
 /* watt inline bar */
 .dm-watt-bar {
@@ -1058,6 +1082,8 @@ html, body { font-size: 15px; }
    Класс переключается через dashboard-patch.js без inline styles. */
 #loads-table-body.dm-active-only tr { display: none; }
 #loads-table-body.dm-active-only tr:has(.dm-state-on) { display: table-row; }
+/* Offline/unknown loads need operator attention: keep them visible in the active-only view. */
+#loads-table-body.dm-active-only tr:has(.dm-state-unknown) { display: table-row; }
 
 /* mini-battery-v наследует цвет от состояния батареи */
 #ds-battery-voltage-wrap.bat-green ~ * #mini-battery-v,
@@ -1459,3 +1485,60 @@ html, body { font-size: 15px; }
 @media (max-width: 600px) {
   .dm-winter-grid { grid-template-columns: 1fr; }
 }
+
+/* System health strip: inverter telemetry / device communication / control pipeline */
+#warnings-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  margin: 0.25rem 0 1rem;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+.dm-health-line { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.dm-health-line::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+.dm-health-line.ok::before { background: var(--green); }
+.dm-health-line.degraded::before { background: var(--amber); }
+.dm-health-line.error::before { background: var(--red, #f85149); }
+.dm-health-line.error { color: var(--red, #f85149); }
+
+/* Analytics: tables scroll horizontally inside their card (no page overflow on phones) */
+.dm-table-scroll-x {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Analytics: explicit empty/unavailable state for the reported-SOC chart */
+#battSocEmpty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  font-size: 0.82rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+#battSocEmpty.is-hidden { display: none !important; }
+
+.dm-initially-hidden { display:none; }
+.dm-small-text { font-size:.7rem; }
+.dm-small-dim { font-size:.75rem; color:var(--text-dim); }
+.dm-load-status { color:var(--text-dim); margin-bottom:1rem; }
+.dm-chart-110 { height:110px; }
+.dm-chart-200 { height:200px; }
+.dm-centered-dim { color:var(--text-dim); text-align:center; }
+.dm-flex-gap { display:flex; gap:.5rem; }
+.dm-meter-chart { height:200px; position:relative; margin:1rem 0; }
+.dm-flex-center-gap { display:flex; align-items:center; gap:.5rem; }
+
+.dm-nowrap { white-space:nowrap; }
+.dm-nowrap-small { white-space:nowrap; font-size:.75rem; }
