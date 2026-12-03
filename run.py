@@ -394,6 +394,12 @@ async def main() -> None:
             "ac_input_frequency": dd.ac_input_frequency,
             "ac_output_load": dd.ac_output_load,
             "working_mode": dd.working_state if dd.working_state else "",
+            # DESS-reported settings, not independently verified physical readbacks.
+            "charger_priority": dd.charger_priority if dd.charger_priority else "",
+            "output_priority": dd.output_priority if dd.output_priority else "",
+            "coordination_attached": coordination_wiring.loop is not None,
+            "sbu_trial_enabled": bool(getattr(
+                getattr(coordination_wiring.loop, "trial_authorization", None), "enabled", False)),
             "mains_status": dd.mains_status if dd.mains_status else "",
             # Device measurement time is unverified; never presented as observed_at.
             "observed_at": None,

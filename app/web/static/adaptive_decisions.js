@@ -1245,6 +1245,51 @@
             if (pendingReset) { pendingReset = false; load(true); }
         }
     }
+    function renderOperationalEvents(data) {
+        var body = byId('operator-events-body');
+        var status = byId('operator-events-status');
+        var count = byId('operator-events-count');
+        if (!body) return;
+        body.replaceChildren();
+        if (!data || !Array.isArray(data.events)) {
+            if (status) status.textContent = 'Event history unavailable; this does not mean no events occurred.';
+            if (count) count.textContent = '';
+            return;
+        }
+        var events = data.events.slice(0, 30);
+        if (count) count.textContent = events.length + ' relevant recorded events';
+        if (status) status.textContent = events.length
+            ? 'Latest relevant recorded events (excluding checkpoints and ordinary power fluctuations).'
+            : 'No matching events in the retained history. This is not proof that no events occurred.';
+        events.forEach(function (ev) {
+            var item = make('li', 'adl-event');
+            var kind = ev.event_kind;
+            if (item.dataset) item.dataset.tone = kind === 'mode_transition' ? 'ok' : 'warn';
+            item.appendChild(timeElement(ev.event_time || ev.receipt_at || ev.collected_at, 'Time unavailable'));
+            var content = make('div', 'adl-event-body');
+            var title = kind === 'mode_transition' ? 'Observed inverter mode change'
+                : kind === 'telemetry_interruption' ? 'DESS telemetry interrupted'
+                : kind === 'telemetry_recovery' ? 'DESS telemetry recovered'
+                : kind === 'dess_api_request_failure' ? 'DESS API request failed'
+                : 'Telemetry database persistence failed';
+            var detail = kind === 'mode_transition'
+                ? (ev.from_mode || 'Unknown') + ' → ' + (ev.to_mode || 'Unknown') +
+                  ' · First detected on a subsequent response; cause and exact switch time unknown.'
+                : telemetryEventText(ev);
+            content.appendChild(make('div', 'adl-event-title', title));
+            content.appendChild(make('p', 'adl-event-text', detail));
+            item.appendChild(content);
+            body.appendChild(item);
+        });
+    }
+    function loadOperationalEvents() {
+        if (!byId('operator-events-body')) return;
+        fetch('/api/inverter/events?operator_only=true', {cache:'no-store', credentials:'same-origin'})
+            .then(function (response) { return response.ok ? response.json() : null; })
+            .then(renderOperationalEvents)
+            .catch(function () { renderOperationalEvents(null); });
+    }
+
     function telemetryDuration(seconds) {
         if (!Number.isFinite(Number(seconds))) return 'duration unavailable';
         var left = Math.max(0, Math.round(Number(seconds)));
@@ -1386,6 +1431,7 @@
             this.disabled = true; loadBatteryHistory(false);
         });
         load(true);
+        loadOperationalEvents();
         loadTelemetryConnectionEvents();
         if (historyExpanded) loadBatteryHistory(true);
     });

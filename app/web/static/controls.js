@@ -10,8 +10,9 @@
     var currentDays = 1;
     var displayedDays = 0;
     var REFRESH_MS = 60 * 1000;
-    var EXPECTED_POLL_MS = 5 * REFRESH_MS;
-    var GAP_MS = 3 * EXPECTED_POLL_MS;
+    // Sparse persisted samples are NOT a DESS poll-success timeline.
+    // Allow ordinary 5/15-minute checkpoints plus scheduling jitter.
+    var GAP_MS = 20 * 60 * 1000;
     var loading = false;
     var hasData = false;
     var activeController = null;
@@ -85,17 +86,17 @@
         var details = document.getElementById('telemetryGapDetails');
         var list = document.getElementById('telemetryGapList');
         if (summary) summary.textContent = gaps.length
-            ? 'No telemetry · ' + gaps.length + ' gap' + (gaps.length === 1 ? '' : 's') +
-                ' in this period (display threshold: 3 missed 5-minute polls).'
-            : 'No telemetry gaps in the selected period (display threshold: 3 missed 5-minute polls).';
+            ? 'No stored measurements · ' + gaps.length + ' interval' + (gaps.length === 1 ? '' : 's') +
+                ' longer than 20 minutes (does not prove a DESS outage).'
+            : 'No long gaps between saved measurements in the selected period.';
         if (details) details.hidden = !gaps.length;
         if (!list) return;
         list.replaceChildren();
         gaps.forEach(function (gap, index) {
             var item = document.createElement('li');
             item.id = 'telemetry-gap-' + gap.startMs + '-' + index;
-            item.textContent = 'No telemetry · ' + exactGapTime(gap.start) + ' → ' + exactGapTime(gap.end) +
-                ' · ' + formatGapDuration(gap.durationMs) + ' · Cause unknown';
+            item.textContent = 'No saved samples · ' + exactGapTime(gap.start) + ' → ' + exactGapTime(gap.end) +
+                ' · ' + formatGapDuration(gap.durationMs) + ' · Connection status unknown';
             list.appendChild(item);
         });
     }
@@ -120,7 +121,7 @@
                 ctx.setLineDash([]);
                 ctx.fillStyle = '#ff8a80';
                 ctx.font = '10px sans-serif';
-                ctx.fillText('No telemetry', Math.min(Math.max(left + 3, area.left + 2), area.right - 78), area.top + 12);
+                ctx.fillText('No saved samples', Math.min(Math.max(left + 3, area.left + 2), area.right - 100), area.top + 12);
             });
             ctx.restore();
         }

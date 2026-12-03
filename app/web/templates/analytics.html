@@ -269,6 +269,8 @@
             <tfoot id="dailyEnergyFoot"></tfoot>
         </table>
     </div>
+    <details class="dm-card" id="analyticsRawMetrics">
+        <summary class="dm-kpi-label">Technical: last 50 inverter database rows</summary>
     <!-- SECTION: Inverter Metrics (TimescaleDB live) -->
     <div class="dm-section-label">Inverter Metrics — TimescaleDB Live (last 50)</div>
     <div class="dm-card">
@@ -291,6 +293,9 @@
             </tbody>
         </table>
     </div>
+    </details>
+    <details class="dm-card" id="analyticsRawEvents">
+        <summary class="dm-kpi-label">Technical: raw telemetry events and provenance (last 100)</summary>
     <!-- SECTION: Telemetry events & provenance (Task 0079, read-only) -->
     <div class="dm-section-label">Telemetry Events &amp; Provenance (last 100)</div>
     <div class="dm-card dm-telemetry-events" id="telemetryEventsCard">
@@ -319,6 +324,7 @@
             </table>
         </div>
     </div>
+    </details>
 </main>
 
 

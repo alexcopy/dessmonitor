@@ -295,8 +295,14 @@
         if (!snapshot || !snapshot.inverter) { return; }
         var state = getSourceState(snapshot.inverter);
         if (dom.sourceIndicator) {
-            dom.sourceIndicator.textContent = SOURCE_LABELS[state] || "\u2014 N/A";
-            dom.sourceIndicator.className = SOURCE_CLASSES[state] || "dm-badge";
+            var latest = snapshot.inverter[0];
+            var received = latest && (latest.observed_at || latest.received_at);
+            var stamp = received ? new Date(received).getTime() : NaN;
+            var tooOld = !isFinite(stamp) || Date.now() - stamp > 900 * 1000;
+            dom.sourceIndicator.textContent = tooOld && state !== "unknown"
+                ? "Last reported: " + SOURCE_LABELS[state] + " (stale)"
+                : SOURCE_LABELS[state] || "\u2014 N/A";
+            dom.sourceIndicator.className = tooOld ? "dm-badge degraded" : (SOURCE_CLASSES[state] || "dm-badge");
         }
     }
 
@@ -311,8 +317,9 @@
             var obsTime = new Date(observedAtStr).getTime();
             if (isNaN(obsTime)) { return "unavailable"; }
             var ageSeconds = (Date.now() - obsTime) / 1000;
-            if (ageSeconds <= 150) { return "fresh"; }
-            if (ageSeconds <= 600) { return "stale"; }
+            // Browser refresh is independent from the ~300 s DESS receipt cadence.
+            if (ageSeconds <= 420) { return "fresh"; }
+            if (ageSeconds <= 900) { return "stale"; }
             return "unavailable";
         } catch (e) { return "unavailable"; }
     }
@@ -342,14 +349,55 @@
         }
     }
 
-    function inverterReadbackState(value, verified, observedAt) {
-        if (!verified || !value || !observedAt) { return {value: "Unknown", meta: "Unverified · update unavailable", fresh: false}; }
+    /* Presentation age only. DESS itself is polled every ~300 s; a 5 s browser
+     * refresh is NOT a new DESS observation. No controller limits are changed. */
+    var DESS_RECEIPT_CURRENT_SECONDS = 420;
+    var DESS_RECEIPT_AGED_SECONDS = 900;
+
+    function normalizeOutputPriority(value) {
+        if (typeof value !== "string" || !value.trim()) return null;
+        var normalized = value.trim().toLowerCase().replace(/[_-]/g, " ");
+        if (["unknown", "unverified", "none", "unavailable", "not attached"].indexOf(normalized) >= 0) return null;
+        if (["utility", "utility first", "uti", "grid first"].indexOf(normalized) >= 0) return "Utility";
+        if (["sbu", "solar battery utility"].indexOf(normalized) >= 0) return "SBU";
+        return value.trim().slice(0, 48);
+    }
+
+    function normalizeChargerPriority(value) {
+        if (typeof value !== "string" || !value.trim()) return null;
+        var normalized = value.trim().toLowerCase().replace(/[_-]/g, " ");
+        if (["unknown", "unverified", "none", "unavailable", "not attached"].indexOf(normalized) >= 0) return null;
+        if (["solar only", "only solar"].indexOf(normalized) >= 0) return "Solar only";
+        if (["solar and mains", "solar and utility", "solar + mains", "solar + utility"].indexOf(normalized) >= 0)
+            return "Solar + mains";
+        if (["solar priority", "solar first"].indexOf(normalized) >= 0) return "Solar priority";
+        return value.trim().slice(0, 48);
+    }
+
+    function inverterReadbackState(value, verified, observedAt, context) {
+        if (!value) return {value: "Unknown", meta: "No reported value", fresh: false, verified: false};
+        var prefix = verified ? "Verified setting readback" : (context || "DESS reported, not verified");
+        if (!observedAt) return {value: value, meta: prefix + " · time unavailable", fresh: false, verified: false};
         var stamp = new Date(observedAt).getTime();
         var age = (Date.now() - stamp) / 1000;
-        if (!isFinite(stamp) || age < 0) { return {value: "Unknown", meta: "Unverified · update unavailable", fresh: false}; }
+        if (!isFinite(stamp) || age < -30)
+            return {value: value, meta: prefix + " · invalid receipt time", fresh: false, verified: false};
         var updated = new Date(stamp).toLocaleTimeString("en-GB", {timeZone: "Europe/London"});
-        if (age > 150) { return {value: "Stale", meta: "Stale · last read " + updated, fresh: false}; }
-        return {value: value, meta: "Fresh · updated " + updated, fresh: true};
+        var ageLabel = " · last receipt/read " + updated;
+        if (age > DESS_RECEIPT_AGED_SECONDS)
+            return {value: value, meta: "STALE last reported · " + prefix + ageLabel, fresh: false, verified: false};
+        if (age > DESS_RECEIPT_CURRENT_SECONDS)
+            return {value: value, meta: "Aging (waiting for DESS) · " + prefix + ageLabel, fresh: false, verified: false};
+        return {value: value, meta: prefix + ageLabel, fresh: true, verified: !!verified};
+    }
+
+    function chooseSetting(verifiedValue, isVerified, verifiedAt, reportedValue, reportedAt) {
+        var confirmed = inverterReadbackState(verifiedValue, isVerified, verifiedAt, "Unverified setting");
+        if (confirmed.fresh && confirmed.verified) return confirmed;
+        // Prefer the latest directly reported DESS setting over an old, no-longer-current readback.
+        if (reportedValue) return inverterReadbackState(reportedValue, false, reportedAt, "DESS reported; not a verified readback");
+        if (verifiedValue) return confirmed;
+        return inverterReadbackState(null, false, null);
     }
 
     function renderInverterOperatingStatus(snapshot) {
@@ -359,34 +407,55 @@
             && typeof winter.coordination === "object" ? winter.coordination : null;
         var mode = inverter && inverter.working_mode;
         var source = mode === "Line Mode" ? "Mains"
-            : mode === "Invert Mode" || mode === "Battery Mode" || mode === "PV Mode" ? "Inverter" : "Unknown";
+            : mode === "Invert Mode" || mode === "Battery Mode" || mode === "PV Mode" ? "Inverter"
+            : mode === "Fault Mode" ? "Fault" : "Unknown";
         var sourceAt = inverter && (inverter.observed_at || inverter.received_at);
-        var sourceFresh = inverterReadbackState(source, source !== "Unknown", sourceAt);
-        var outputRaw = coordination && (coordination.loop_output_readback || coordination.reported_output_priority);
-        var outputVerified = coordination && (coordination.loop_output_readback
-            ? outputRaw !== "UNVERIFIED" && !!coordination.loop_output_readback_at
-            : coordination.output_priority_quality === "verified_readback" && !!coordination.received_at);
-        var outputAt = coordination && (coordination.loop_output_readback_at || coordination.received_at);
-        var outputLabel = outputRaw === "Utility" ? "Utility" : outputRaw === "SBU" ? "SBU" : null;
-        var output = inverterReadbackState(outputLabel, !!outputVerified && !!outputLabel, outputAt);
-        var chargerRaw = coordination && (coordination.loop_charger_readback || coordination.charger_state);
-        var chargerVerified = coordination && (coordination.loop_charger_readback
-            ? chargerRaw !== "UNVERIFIED" && !!coordination.loop_charger_readback_at
-            : coordination.charger_provenance === "DEVICE_READBACK" && !!coordination.received_at);
-        var chargerAt = coordination && (coordination.loop_charger_readback_at || coordination.received_at);
-        var chargerLabel = chargerRaw === "solar_only" ? "Solar only"
-            : chargerRaw === "solar_and_mains" || chargerRaw === "solar_and_utility" ? "Solar + mains" : null;
-        var charger = inverterReadbackState(chargerLabel, !!chargerVerified && !!chargerLabel, chargerAt);
+        var sourceStatus = inverterReadbackState(source === "Unknown" ? null : source,
+            false, sourceAt, "DESS-reported operating mode");
 
-        if (dom.invPowerSource) dom.invPowerSource.textContent = sourceFresh.fresh ? source : sourceFresh.value;
-        if (dom.invPowerSourceMeta) dom.invPowerSourceMeta.textContent = sourceFresh.meta;
+        // A working mode is an observation, not Output Priority. Winter evaluation
+        // may be blocked while DESS still reports the raw charger/output settings.
+        var outputRaw = coordination && (coordination.loop_output_readback || coordination.reported_output_priority);
+        var outputVerified = !!(coordination && (coordination.loop_output_readback
+            ? outputRaw !== "UNVERIFIED" && !!coordination.loop_output_readback_at
+            : coordination.output_priority_quality === "verified_readback" && !!coordination.received_at));
+        var outputAt = coordination && (coordination.loop_output_readback_at || coordination.received_at);
+        var output = chooseSetting(normalizeOutputPriority(outputRaw), outputVerified, outputAt,
+            normalizeOutputPriority(inverter && inverter.output_priority), sourceAt);
+
+        var chargerRaw = coordination && (coordination.loop_charger_readback || coordination.charger_state);
+        var chargerVerified = !!(coordination && (coordination.loop_charger_readback
+            ? chargerRaw !== "UNVERIFIED" && !!coordination.loop_charger_readback_at
+            : coordination.charger_provenance === "DEVICE_READBACK" && !!coordination.received_at));
+        var chargerAt = coordination && (coordination.loop_charger_readback_at || coordination.received_at);
+        var charger = chooseSetting(normalizeChargerPriority(chargerRaw), chargerVerified, chargerAt,
+            normalizeChargerPriority(inverter && inverter.charger_priority), sourceAt);
+
+        if (dom.invPowerSource) dom.invPowerSource.textContent = sourceStatus.value;
+        if (dom.invPowerSourceMeta) dom.invPowerSourceMeta.textContent = sourceStatus.meta;
         if (dom.invOutputPriority) dom.invOutputPriority.textContent = output.value;
         if (dom.invOutputPriorityMeta) dom.invOutputPriorityMeta.textContent = output.meta;
         if (dom.invChargerSource) dom.invChargerSource.textContent = charger.value;
         if (dom.invChargerSourceMeta) dom.invChargerSourceMeta.textContent = charger.meta;
+        var automation = document.getElementById("inv-automation-status");
+        var automationMeta = document.getElementById("inv-automation-meta");
+        var attached = inverter && inverter.coordination_attached;
+        var sbuEnabled = inverter && inverter.sbu_trial_enabled;
+        if (automation) automation.textContent = attached === false ? "Not attached"
+            : attached === true && sbuEnabled === false ? "SBU trials OFF"
+            : attached === true && sbuEnabled === true ? "Authorized (gated)" : "Unknown";
+        if (automationMeta) automationMeta.textContent = attached === false
+            ? "Coordination loop inactive; no automatic SBU trial"
+            : attached === true && sbuEnabled === false ? "Coordination attached; live SBU trial disabled"
+            : attached === true && sbuEnabled === true ? "Safety gates and live readbacks still required"
+            : "Runtime attachment status unavailable";
+
         if (dom.invGridSbuWarning) {
-            var conflict = output.fresh && charger.fresh && outputLabel === "SBU" && chargerLabel === "Solar + mains";
+            var conflict = output.fresh && charger.fresh && output.value === "SBU" && charger.value === "Solar + mains";
             dom.invGridSbuWarning.classList.toggle("is-hidden", !conflict);
+            if (conflict) dom.invGridSbuWarning.textContent = output.verified && charger.verified
+                ? "Warning: verified Solar + mains + SBU configuration conflict."
+                : "Possible conflict: DESS reports Solar + mains + SBU; settings are not fully verified.";
         }
     }
 

@@ -410,7 +410,7 @@ html, body { font-size: 15px; }
 .dm-inverter-operating-status {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border-top: 1px solid var(--border);
   padding-top: 1rem;
 }

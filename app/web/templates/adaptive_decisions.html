@@ -215,9 +215,21 @@
 }
 </style>
 <main class="dm-main adl">
+<section class="adl-panel" id="operational-events" aria-labelledby="operational-events-heading">
+  <div class="adl-panel-head"><h1 class="adl-title" id="operational-events-heading">Operational Log</h1>
+    <span class="adl-dim" id="operator-events-count"></span></div>
+  <p class="adl-note">Reported mode transitions and confirmed request/persistence incidents.
+    Timestamps bracket observations, not exact physical switching moments.
+    Command outcomes require a separate verified command-journal read model and are not shown here.</p>
+  <p class="adl-note" id="operator-events-status" role="status">Loading…</p>
+  <ol id="operator-events-body" class="adl-timeline" aria-label="Relevant inverter events"></ol>
+</section>
+<details class="adl-disclosure" id="battery-learning-diagnostics">
+<summary>Battery Learning — advanced diagnostic only <span class="adl-summary-hint">HOLD is a learning decision, not an inverter mode</span></summary>
+<div class="adl-disclosure-body">
 <header class="adl-header">
 <div>
-<h1 class="adl-title">Adaptive Decision Log</h1>
+<h2 class="adl-title">Battery threshold learning (read-only)</h2>
 <p class="adl-subtitle">Adaptive battery threshold learning · monitored threshold: <span id="worker-monitored-threshold">Back to Battery</span></p>
 </div>
 <p class="adl-readonly" id="decision-readonly">DRY-RUN — NO HARDWARE WRITE · read-only</p>
@@ -358,6 +370,8 @@
 </tr></thead><tbody id="battery-behavior-body"></tbody></table></div>
 <button class="adl-load-more" id="battery-load-more" type="button" hidden>Load more observations</button>
 </section>
+</div>
+</details>
 </div>
 </details>
 </main></body></html>

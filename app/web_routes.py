@@ -1052,7 +1052,7 @@ def create_auth_router(
 
     # -- /api/inverter/events GET (read-only, Task 0079) -------------------
     @router.get("/api/inverter/events")
-    async def api_inverter_events(request: Request) -> Any:
+    async def api_inverter_events(request: Request, operator_only: bool = False) -> Any:
         """Return at most 100 recent telemetry events with their provenance.
 
         Rows are persistence records of DESS responses: receipt_at is when the
@@ -1067,7 +1067,8 @@ def create_auth_router(
             return JSONResponse({"detail": "DATABASE_URL not set", "persistence_status": "unavailable"},
                                 status_code=503)
         try:
-            rows = await web_queries.telemetry_events(db_url)
+            rows = await (web_queries.operational_events(db_url) if operator_only
+                          else web_queries.telemetry_events(db_url))
         except Exception:
             return JSONResponse({"detail": "telemetry events unavailable", "persistence_status": "degraded"},
                                 status_code=500)

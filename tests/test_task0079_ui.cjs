@@ -148,9 +148,9 @@ test('inverter hero shows physical working mode separately from verified setting
     assert.equal(get('inv-power-source').textContent, 'Mains');
     assert.equal(get('inv-output-priority').textContent, 'Utility');
     assert.equal(get('inv-charger-source').textContent, 'Solar + mains');
-    assert.match(get('inv-power-source-meta').textContent, /^Fresh · updated /);
-    assert.match(get('inv-output-priority-meta').textContent, /^Fresh · updated /);
-    assert.match(get('inv-charger-source-meta').textContent, /^Fresh · updated /);
+    assert.match(get('inv-power-source-meta').textContent, /^DESS-reported operating mode/);
+    assert.match(get('inv-output-priority-meta').textContent, /^Verified setting readback/);
+    assert.match(get('inv-charger-source-meta').textContent, /^Verified setting readback/);
     assert.ok(get('inv-grid-sbu-warning').classList.contains('is-hidden'));
     const template = read('app/web/templates/index.html');
     const hero = template.slice(template.indexOf('<div class="dm-inverter-hero">'), template.indexOf('</div>\n\n        <div id="overload-banner"'));
@@ -185,15 +185,15 @@ test('SBU remains a setting readback and warning requires fresh verified Solar +
 });
 
 test('missing, stale and failed coordination data never becomes an assumed setting', async () => {
-    const old = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const old = new Date(Date.now() - 20 * 60 * 1000).toISOString();
     const stale = await runDashboard(operatingStatusPayload('Line Mode', {
         loop_output_readback: 'Utility', loop_output_readback_at: old,
         loop_charger_readback: 'solar_only', loop_charger_readback_at: old,
     }));
-    assert.equal(stale.byId['inv-output-priority'].textContent, 'Stale');
-    assert.equal(stale.byId['inv-charger-source'].textContent, 'Stale');
-    assert.match(stale.byId['inv-output-priority-meta'].textContent, /^Stale · last read /);
-    assert.match(stale.byId['inv-charger-source-meta'].textContent, /^Stale · last read /);
+    assert.equal(stale.byId['inv-output-priority'].textContent, 'Utility');
+    assert.equal(stale.byId['inv-charger-source'].textContent, 'Solar only');
+    assert.match(stale.byId['inv-output-priority-meta'].textContent, /^STALE last reported/);
+    assert.match(stale.byId['inv-charger-source-meta'].textContent, /^STALE last reported/);
 
     const missing = await runDashboard(operatingStatusPayload('unrecognized mode', null));
     assert.equal(missing.byId['inv-power-source'].textContent, 'Unknown');
@@ -207,6 +207,20 @@ test('missing, stale and failed coordination data never becomes an assumed setti
     assert.equal(failed.byId['inv-output-priority'].textContent, 'Unknown');
     assert.equal(failed.byId['inv-charger-source'].textContent, 'Unknown');
     assert.ok(failed.byId['inv-grid-sbu-warning'].classList.contains('is-hidden'));
+});
+
+test('DESS-reported setting stays visible when winter diagnostics fail', async () => {
+    const payload = operatingStatusPayload('Line Mode', null, 'evaluation_failed');
+    Object.assign(payload.snapshot.inverter[0], {
+        output_priority: 'Utility', charger_priority: 'Solar only',
+        coordination_attached: false, sbu_trial_enabled: false,
+    });
+    const dom = await runDashboard(payload);
+    assert.equal(dom.byId['inv-power-source'].textContent, 'Mains');
+    assert.equal(dom.byId['inv-output-priority'].textContent, 'Utility');
+    assert.match(dom.byId['inv-output-priority-meta'].textContent, /not a verified readback/);
+    assert.equal(dom.byId['inv-charger-source'].textContent, 'Solar only');
+    assert.equal(dom.byId['inv-automation-status'].textContent, 'Not attached');
 });
 
 // Shape produced by WinterRuntimeDiagnostics after: success with 2 A charging,

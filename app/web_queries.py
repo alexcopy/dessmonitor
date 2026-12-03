@@ -187,6 +187,24 @@ async def telemetry_events(database_url):
             """, command_timeout=10)
 
 
+async def operational_events(database_url):
+    """Read-only operator timeline: exclude checkpoints, repeats and power-change noise.
+
+    Important: query FIRST, limit SECOND. Filtering the last 100 generic events
+    on the client can hide an actual mode transition behind routine checkpoints.
+    """
+    return await _fetch(database_url, """
+                SELECT time, from_mode, to_mode, battery_soc, metadata
+                FROM power_mode_events
+                WHERE metadata->>'event_kind' IN (
+                    'mode_transition', 'telemetry_interruption', 'telemetry_recovery',
+                    'dess_api_request_failure', 'database_persistence_failure'
+                )
+                ORDER BY time DESC
+                LIMIT 100
+            """, command_timeout=10)
+
+
 async def energy_devices_today(database_url):
     return await _fetch(database_url, """
                 WITH power_stats AS (

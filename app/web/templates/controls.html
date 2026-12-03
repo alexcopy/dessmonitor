@@ -62,7 +62,7 @@
         </div>
 
         <div class="dm-kpi-card">
-            <div class="dm-kpi-label">Current output mode</div>
+            <div class="dm-kpi-label">Reported operating mode (not output priority)</div>
             <div class="dm-kpi-val dm-mono" id="kpi-mode">—</div>
         </div>
 
@@ -109,7 +109,8 @@
     </div>
 
     <!-- ── Winter intelligence / coordination diagnostic ─────── -->
-    <section class="dm-card dm-winter-panel" id="winter-diagnostics-panel" aria-labelledby="winter-diagnostics-title">
+    <details class="dm-card dm-winter-panel" id="winter-diagnostics-panel" aria-labelledby="winter-diagnostics-title">
+        <summary class="dm-kpi-label">Advanced inverter coordination diagnostics — expand</summary>
         <div class="dm-card-header">
             <div class="dm-kpi-label" id="winter-diagnostics-title">&#10052; Winter intelligence &middot; read-only diagnostic</div>
             <div class="dm-card-header-right">
@@ -156,7 +157,7 @@
                 <ul id="winter-missing" class="dm-winter-list"><li>—</li></ul>
             </div>
         </details>
-    </section>
+    </details>
 
     <!-- ── Charts ─────────────────────────────────────────────── -->
 
@@ -166,7 +167,7 @@
             <summary>Gap start, end and duration</summary>
             <ul id="telemetryGapList"></ul>
         </details>
-        <a href="/controls/decisions#telemetry-connection-events">Telemetry &amp; connection events</a>
+        <a href="/controls/decisions#operational-events">Operational events</a>
     </aside>
 
     <!-- Charger source timeline is intentionally separate from output mode. -->
