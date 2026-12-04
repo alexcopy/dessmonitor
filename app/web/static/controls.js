@@ -7,7 +7,7 @@
     var allObservations = [];
     var apiTransitions = [];
     var summary24h = {};
-    var currentDays = 1;
+    var currentDays = 1; // fixture hosts without a 72h selector retain legacy 24h default
     var displayedDays = 0;
     var REFRESH_MS = 60 * 1000;
     // Sparse persisted samples are NOT a DESS poll-success timeline.
@@ -137,7 +137,11 @@
                 ? Math.round(row.battery_voltage * 10) : null;
             var src = row.charger_priority || '—', mode = row.working_mode || '—';
             var priority = row.output_priority_raw || '—';
+            var chargeA = typeof row.battery_current_chg === 'number' && Number.isFinite(row.battery_current_chg)
+                ? row.battery_current_chg : null;
+            var charging = chargeA === null ? null : chargeA > 0.5; // display event only
             var changed = !prev || src !== prev.src || mode !== prev.mode || priority !== prev.priority ||
+                (charging !== null && prev.charging !== null && charging !== prev.charging) ||
                 (soc !== null && prev.soc !== null && Math.abs(soc - prev.soc) >= 5) ||
                 (batTenths !== null && prev.batTenths !== null && Math.abs(batTenths - prev.batTenths) >= 3);
             if (!changed) return;
@@ -146,8 +150,8 @@
             }
             events.push({ time: row.time, duration: null, src: src, mode: mode,
                 soc: soc, batV: batTenths === null ? null : batTenths / 10,
-                pvW: row.pv_power_w, outW: row.output_power_w, priority: priority });
-            prev = { src: src, mode: mode, priority: priority, soc: soc, batTenths: batTenths };
+                pvW: row.pv_power_w, outW: row.output_power_w, priority: priority, chargeA: chargeA });
+            prev = { src: src, mode: mode, priority: priority, soc: soc, batTenths: batTenths, charging: charging };
         });
         return events.reverse();
     }
@@ -237,7 +241,7 @@
         setText('significant-events-count', events.length + ' event' + (events.length !== 1 ? 's' : ''));
         if (!events.length) {
             var empty = document.createElement('tr'), cell = document.createElement('td');
-            cell.colSpan = 9;
+            cell.colSpan = 10;
             cell.className = 'dm-mono';
             cell.style.textAlign = 'center';
             cell.style.color = 'var(--text-dim)';
@@ -264,6 +268,7 @@
             td_(row, event.duration === null ? '…' : fmtSignificantDuration(event.duration), 'dm-mono');
             td_(row, event.priority === '—' ? 'Unreported' : event.priority, 'dm-mono');
             td_(row, fmtValue(event.outW, 'W', 0), 'dm-mono');
+            td_(row, fmtValue(event.chargeA, 'A', 1), 'dm-mono');
             fragment.appendChild(row);
         });
         body.appendChild(fragment);
@@ -417,35 +422,385 @@
         updateChart('source', canvas, config);
     }
 
+    /* BEGIN CHARGE_STORY_V2: compact 72h charts inside already-working controls.js */
+    var chargeStory = (function () {
+        'use strict';
+        var GAP_LIMIT = 20 * 60 * 1000;
+        var CHARGE_MIN_A = 0.5; // Display-only event threshold, NOT a control threshold.
+        var sources = {solar_only: 0, solar_priority: 1, solar_and_mains: 2};
+        var sourceLabels = ['Solar only', 'Solar priority', 'Solar + mains'];
+        var priorities = ['utility', 'sbu', 'solar', 'unknown'];
+        var priorityLabels = {utility:'Utility', sbu:'SBU', solar:'Solar', unknown:'Not recorded'};
+        var modeLabels = {line:'Line Mode', invert:'Invert Mode', other:'Other', unknown:'Not recorded'};
+        var latestLive = null;
+        function ts(value) { var t = Date.parse(value); return Number.isFinite(t) ? t : NaN; }
+        function sorted(rows, days, now) {
+            var after = now - days * 86400000;
+            return (Array.isArray(rows) ? rows : []).filter(function (row) {
+                var t = ts(row.time);
+                return Number.isFinite(t) && t >= after && t <= now + 60000;
+            }).slice().sort(function (a,b) {return ts(a.time)-ts(b.time);});
+        }
+        function normalize(value) {
+            return typeof value === 'string' ? value.trim().toLowerCase().replace(/[_-]/g, ' ').replace(/\s+/g, ' ') : '';
+        }
+        function priority(raw) {
+            var v = normalize(raw);
+            if (['uti','utility','utility first','grid first'].indexOf(v) >= 0) return 'utility';
+            if (['sbu','solar battery utility'].indexOf(v) >= 0) return 'sbu';
+            if (['sol','solar','solar first'].indexOf(v) >= 0) return 'solar';
+            return 'unknown';
+        }
+        function charger(raw) {
+            var v = normalize(raw);
+            if (v === 'solar only' || v === 'only solar') return 'solar_only';
+            if (v === 'solar priority' || v === 'solar first') return 'solar_priority';
+            if (v === 'solar and mains' || v === 'solar + mains' || v === 'solar and utility') return 'solar_and_mains';
+            return 'unknown';
+        }
+        function mode(raw) {
+            var v = normalize(raw);
+            if (v === 'line mode' || v === 'line') return 'line';
+            if (v === 'invert mode' || v === 'invert' || v === 'inverter mode') return 'invert';
+            return v ? 'other' : 'unknown';
+        }
+        function number(value) { return typeof value === 'number' && Number.isFinite(value) ? value : null; }
+        function positive(value) { var n = number(value); return n !== null && n >= 0 ? n : null; }
+        function value(value, unit, digits) { var n = number(value); return n === null ? '—' : n.toFixed(digits || 0) + ' ' + unit; }
+        function dateTime(row) { return new Date(ts(row.time)).toLocaleString('en-GB', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}); }
+        function set(id, message) { var el = document.getElementById(id); if (el) el.textContent = message; }
+        function cell(row, content, className) { var el = document.createElement('td'); el.textContent = content == null ? '—' : String(content); if (className) el.className = className; row.appendChild(el); }
+        function segments(rows, days, now, select) {
+            var arr = sorted(rows, days, now), result = [];
+            for (var i=0;i<arr.length-1;i++) {
+                var start=ts(arr[i].time), end=ts(arr[i+1].time), key=select(arr[i]);
+                if (end <= start || end-start > GAP_LIMIT || key === 'unknown') continue;
+                var prev=result[result.length-1];
+                if (prev && prev.key === key && prev.end === start) prev.end = end;
+                else result.push({start:start,end:end,key:key});
+            }
+            return result;
+        }
+        function events(rows, days, now) {
+            var arr=sorted(rows,days,now), found=[], last=null;
+            arr.forEach(function (row) {
+                if (!last) {last=row;return;}
+                var prevSource=charger(last.charger_priority), nextSource=charger(row.charger_priority);
+                var longGap=ts(row.time)-ts(last.time)>GAP_LIMIT;
+                if (prevSource !== 'unknown' && nextSource !== 'unknown' && prevSource !== nextSource) {
+                    var title=nextSource === 'solar_and_mains' ? 'Mains charging PERMITTED' :
+                        prevSource === 'solar_and_mains' ? 'Mains charging DISABLED' : 'Charger setting changed';
+                    found.push({row:row,kind:'setting',title:title+(longGap?' · after storage gap':''),
+                        setting:sourceLabels[sources[nextSource]],state:nextSource,previous:prevSource});
+                }
+                var currentA=number(row.battery_current_chg), previousA=number(last.battery_current_chg);
+                if (currentA !== null && previousA !== null &&
+                        (currentA>CHARGE_MIN_A) !== (previousA>CHARGE_MIN_A)) {
+                    var source=chargeOrigin(row);
+                    var annotation=source==='utility'?' · likely Utility':
+                        source==='solar'?' · likely Solar':' · source uncertain';
+                    found.push({row:row,kind:'current',title:currentA>CHARGE_MIN_A?
+                        'Battery charging OBSERVED'+annotation:'Battery charge current stopped',
+                        setting:nextSource==='unknown'?'Not recorded':sourceLabels[sources[nextSource]],
+                        state:nextSource,previous:prevSource});
+                }
+                last=row;
+            });
+            return found.reverse();
+        }
+        function gapRange(rows) {
+            var result=[];
+            for (var i=1;i<rows.length;i++) {
+                var a=ts(rows[i-1].time),b=ts(rows[i].time);
+                if (b-a>GAP_LIMIT) result.push({a:a,b:b});
+            }
+            return result;
+        }
+        // The DESS API/database has ONE total battery charging current, not
+        // independent grid and PV charging currents. Never split the total
+        // by charger_priority alone. A source may be labelled "likely" only
+        // when corroborating saved PV / grid / setting evidence is available.
+        // Otherwise the current is displayed as measured but unattributed.
+        var PV_NEAR_ZERO_W = 2;
+        var MIN_MAINS_VOLTAGE = 80;
+        function chargeOrigin(row) {
+            var amps=positive(row.battery_current_chg);
+            if(amps===null) return 'missing';
+            if(amps===0) return 'idle';
+            var cfg=charger(row.charger_priority), pv=positive(row.pv_power_w);
+            if(cfg==='solar_only' && pv!==null && pv>PV_NEAR_ZERO_W) return 'solar';
+            // In mixed charging mode, PV > 2 W means attribution is impossible.
+            // Even with PV=0 this is an inference from contextual evidence,
+            // never an independent current sensor or a verified grid charge.
+            if(cfg==='solar_and_mains' && pv!==null && pv<=PV_NEAR_ZERO_W &&
+                number(row.ac_input_voltage)!==null && row.ac_input_voltage>=MIN_MAINS_VOLTAGE &&
+                mode(row.working_mode)==='line') return 'utility';
+            return 'unknown';
+        }
+        function sourceCurrent(row, origin) {
+            var measured=positive(row.battery_current_chg), kind=chargeOrigin(row);
+            if(measured===null) return null;
+            if(measured===0) return origin==='unknown'?null:0;
+            if(kind===origin) return measured;
+            // Solar-only excludes mains under the *reported* setting;
+            // with PV=0 there is no evidence for solar charging either.
+            if(origin==='utility' && kind==='solar') return 0;
+            if(origin==='solar' && kind==='utility') return 0;
+            return null; // no invented 0 A for ambiguous source attribution
+        }
+        function plot(rows, accessor) {
+            var result=[],prev=null;
+            rows.forEach(function (row) {
+                var x=ts(row.time);
+                if (prev!==null && x-prev>GAP_LIMIT) result.push({x:prev+1,y:null});
+                result.push({x:x,y:accessor(row)}); prev=x;
+            });
+            return result;
+        }
+        function gapPlugin(gaps) {
+            return {id:'chargeGaps',beforeDatasetsDraw:function (chart) {
+                if (!chart.chartArea || !chart.scales || !chart.scales.x) return;
+                var ctx=chart.ctx,area=chart.chartArea,x=chart.scales.x;
+                ctx.save();
+                gaps.forEach(function (gap) {
+                    var left=Math.max(area.left,x.getPixelForValue(gap.a)),right=Math.min(area.right,x.getPixelForValue(gap.b));
+                    if (left>=right) return;
+                    ctx.fillStyle='rgba(140,155,180,.075)';ctx.fillRect(left,area.top,right-left,area.bottom-area.top);
+                });
+                ctx.restore();
+            }};
+        }
+        function chartBase(days, now, gaps) {
+            var xMin=now-days*86400000;
+            return {responsive:true,maintainAspectRatio:false,animation:false,parsing:false,
+                interaction:{mode:'nearest',intersect:false},
+                scales:{x:{type:'linear',min:xMin,max:now,
+                    ticks:{maxTicksLimit:6,color:'#9da9b7',callback:function (n) {return new Date(n).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});}},
+                    grid:{color:'rgba(140,160,180,.11)'}}},
+                plugins:{legend:{labels:{color:'#c3cbd5',boxWidth:15}},tooltip:{callbacks:{title:function (items) {
+                    return items.length?new Date(items[0].parsed.x).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+                }}}}};
+        }
+        // Grid-charge permission is a *setting*. It must never be presented as
+        // measured energy from the grid. Only shade intervals supported by
+        // adjacent stored measurements with the same setting (< 20 min apart).
+        function mainsPermissionPlugin(rows) {
+            var allowed=[];
+            for(var i=0;i+1<rows.length;i++) {
+                var a=rows[i], b=rows[i+1], lo=ts(a.time),hi=ts(b.time);
+                if(hi>lo && hi-lo<=GAP_LIMIT && charger(a.charger_priority)==='solar_and_mains'
+                        && charger(b.charger_priority)==='solar_and_mains') allowed.push({start:lo,end:hi});
+            }
+            return {id:'mainsPermissionBands',beforeDatasetsDraw:function(chart){
+                if(!chart.chartArea||!chart.scales||!chart.scales.x)return;
+                var ctx=chart.ctx,area=chart.chartArea,x=chart.scales.x;
+                ctx.save();ctx.fillStyle='rgba(255,57,185,.055)';
+                allowed.forEach(function(span){
+                    var left=Math.max(area.left,x.getPixelForValue(span.start));
+                    var right=Math.min(area.right,x.getPixelForValue(span.end));
+                    if(right>left)ctx.fillRect(left,area.top,right-left,area.bottom-area.top);
+                });ctx.restore();
+            }};
+        }
+        function drawCharts(arr, days, now, changelist, telemetryGaps) {
+            if (typeof Chart !== 'function') {
+                set('charge-ui-status','Chart.js did not load. The event and mode tables are still available.');return;
+            }
+            var gaps=gapRange(arr),plugin=gapPlugin(gaps),cfg,canvas;
+            var classified={utility:0,solar:0,unknown:0,missing:0,idle:0};
+            arr.forEach(function(row){classified[chargeOrigin(row)]++;});
+            set('charge-sources-evidence',
+                'Saved samples with likely Utility: '+classified.utility+
+                ' · likely Solar: '+classified.solar+
+                ' · charging, source unknown: '+classified.unknown+
+                ' · no charge: '+classified.idle+
+                '. The inverter reports total battery charge current only. Utility and Solar traces are estimates, never verified source-specific current.');
+            // 2. Battery voltage uses the EXACT same x window as charge current.
+            // A hidden, correctly sourced charge dataset preserves the ability
+            // to inspect the old dual-axis series but does not obscure voltage.
+            canvas=document.getElementById('outputChart');
+            if(canvas){
+                var voltageMarkers=changelist.filter(function(ev){
+                    return ev.kind==='setting'&&positive(ev.row.battery_voltage)!==null;
+                }).map(function(ev){return {x:ts(ev.row.time),y:ev.row.battery_voltage,title:ev.title};});
+                cfg={type:'line',plugins:[plugin],data:{datasets:[
+                    {label:'Battery voltage (V)',data:plot(arr,function(r){return positive(r.battery_voltage);}),
+                        yAxisID:'v',borderColor:'#2ec3a3',borderWidth:2.7,pointRadius:1.8,pointHoverRadius:5,spanGaps:false,tension:0},
+                    {label:'Battery charge (A)',data:plot(arr,function(r){return positive(r.battery_current_chg);}),
+                        yAxisID:'amps',hidden:true,borderColor:'#ffca62',pointRadius:0,spanGaps:false,tension:0},
+                    {label:'Charger setting changed',data:voltageMarkers,yAxisID:'v',showLine:false,
+                        pointStyle:'triangle',pointRadius:6,pointHoverRadius:8,borderColor:'#bc9bff',backgroundColor:'#bc9bff'}
+                ]},options:chartBase(days,now,gaps)};
+                cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
+                cfg.options.scales.v={position:'left',title:{display:true,text:'Battery voltage (V)',color:'#2ec3a3'},
+                    ticks:{color:'#b4c2ce'},grid:{color:'rgba(140,160,180,.12)'}};
+                cfg.options.scales.amps={display:false,position:'right',beginAtZero:true,grid:{drawOnChartArea:false}};
+                cfg.options.plugins.tooltip.callbacks.label=function(item){
+                    return item.raw&&item.raw.title?item.raw.title:
+                        item.dataset.label+': '+item.parsed.y.toFixed(1)+(item.dataset.yAxisID==='v'?' V':' A');
+                };
+                updateChart('output',canvas,cfg);
+            }
+            // 3. Actual load in W, separate from PV input W. No inferred source mix.
+            canvas=document.getElementById('pvChart');
+            if(canvas){
+                cfg={type:'line',plugins:[plugin],data:{datasets:[
+                    {label:'PV input (W)',data:plot(arr,function(r){return positive(r.pv_power_w);}),
+                        borderColor:'#64b5f6',borderWidth:2,pointRadius:1,spanGaps:false,tension:0},
+                    {label:'AC output load (W)',data:plot(arr,function(r){return positive(r.output_power_w);}),
+                        borderColor:'#ffd060',backgroundColor:'rgba(255,208,96,.08)',borderWidth:3,pointRadius:1.5,spanGaps:false,tension:0}
+                ]},options:chartBase(days,now,gaps)};
+                cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
+                cfg.options.scales.y={beginAtZero:true,title:{display:true,text:'Power (W)',color:'#bac5ce'},
+                    ticks:{color:'#bac5ce'},grid:{color:'rgba(140,160,180,.12)'}};
+                updateChart('pv',canvas,cfg);
+            }
+            // 1. Source-attributed traces. A missing source is NULL, not zero.
+            // A separate grey dotted trace retains real measured amps for rows
+            // whose source cannot be resolved using saved telemetry.
+            canvas=document.getElementById('sourceChart');
+            if(canvas){
+                cfg={type:'line',plugins:[plugin,mainsPermissionPlugin(arr)],data:{datasets:[
+                    {label:'Utility charge · likely (A)',data:plot(arr,function(r){return sourceCurrent(r,'utility');}),
+                        borderColor:'#ff39b9',backgroundColor:'rgba(255,57,185,.15)',fill:true,
+                        borderWidth:3.7,pointRadius:2,pointHoverRadius:6,stepped:'after',spanGaps:false,tension:0},
+                    {label:'Solar charge · likely (A)',data:plot(arr,function(r){return sourceCurrent(r,'solar');}),
+                        borderColor:'#ffd36a',backgroundColor:'rgba(255,211,106,.04)',fill:false,
+                        borderWidth:1.9,pointRadius:1,pointHoverRadius:5,stepped:'after',spanGaps:false,tension:0},
+                    {label:'Battery charge · source unknown (A)',data:plot(arr,function(r){return sourceCurrent(r,'unknown');}),
+                        borderColor:'#9aa7b5',borderDash:[5,4],borderWidth:2,pointRadius:2,stepped:'after',
+                        spanGaps:false,tension:0,fill:false}
+                ]},options:chartBase(days,now,gaps)};
+                cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
+                cfg.options.scales.y={beginAtZero:true,min:0,title:{display:true,text:'Charge current (A)',color:'#ffd36a'},
+                    ticks:{color:'#b4c2ce'},grid:{color:'rgba(140,160,180,.12)'}};
+                cfg.options.plugins.tooltip.callbacks.label=function(item){
+                    return item.dataset.label+': '+item.parsed.y.toFixed(1)+' A';
+                };
+                updateChart('source',canvas,cfg);
+            }
+        }
+        function renderEvents(list) {
+            var el=document.getElementById('charge-events-body');if(!el)return;
+            el.replaceChildren();set('charge-events-count',list.length+' observed changes');
+            if(!list.length){var tr=document.createElement('tr');cell(tr,'No charger-setting or battery-charge-current transitions between saved samples.');tr.children[0].colSpan=11;el.appendChild(tr);return;}
+            list.slice(0,120).forEach(function (ev) {
+                var tr=document.createElement('tr'),row=ev.row;
+                cell(tr,dateTime(row),'dm-mono');
+                cell(tr,ev.title,ev.kind==='current'?'dm-charge-event-observed':
+                    ev.state==='solar_and_mains'?'dm-charge-event-allowed':'dm-charge-event-disabled');
+                cell(tr,ev.setting);cell(tr,row.working_mode||'Not recorded');cell(tr,value(row.battery_voltage,'V',1),'dm-mono');
+                cell(tr,value(row.battery_soc,'%',0),'dm-mono');cell(tr,value(row.battery_current_chg,'A',1),'dm-mono');
+                cell(tr,value(row.ac_input_voltage,'V',0),'dm-mono');cell(tr,value(row.pv_power_w,'W',0),'dm-mono');
+                cell(tr,value(row.output_power_w,'W',0),'dm-mono');
+                cell(tr,row.output_priority_raw||'Not recorded');el.appendChild(tr);
+            });
+        }
+        function drawTrack(id,arr,days,now,selector) {
+            var root=document.getElementById(id);if(!root)return;
+            root.replaceChildren();var result=segments(arr,days,now,selector);
+            result.forEach(function (seg) {
+                var el=document.createElement('div');el.className='dm-charge-mode-segment dm-charge-mode-segment--'+seg.key;
+                el.style.left=(100*(seg.start-(now-days*86400000))/(days*86400000))+'%';
+                el.style.width=(100*(seg.end-seg.start)/(days*86400000))+'%';
+                el.title=seg.key+' · stored readings '+new Date(seg.start).toLocaleString('en-GB')+' → '+new Date(seg.end).toLocaleString('en-GB');
+                if (seg.end-seg.start>days*86400000*.1) el.textContent=seg.key.toUpperCase();
+                root.appendChild(el);
+            });
+            if (!result.length) {var el=document.createElement('span');el.className='dm-charge-track-empty';el.textContent='No linked historical samples';root.appendChild(el);}
+        }
+        function modeSummary(arr) {
+            var groups=Object.create(null);
+            priorities.forEach(function (key) {groups[key]={key:key,samples:0,line:0,invert:0,loadN:0,loadSum:0,loadPeak:null,pvN:0,pvSum:0};});
+            arr.forEach(function (row) {
+                var group=groups[priority(row.output_priority_raw)],m=mode(row.working_mode);
+                group.samples++;if(m==='line')group.line++;if(m==='invert')group.invert++;
+                var load=positive(row.output_power_w),pv=positive(row.pv_power_w);
+                if(load!==null){group.loadN++;group.loadSum+=load;group.loadPeak=group.loadPeak===null?load:Math.max(load,group.loadPeak);}
+                if(pv!==null){group.pvN++;group.pvSum+=pv;}
+            });
+            return priorities.map(function (key) {return groups[key];});
+        }
+        function renderModes(arr,days,now) {
+            drawTrack('charge-priority-track',arr,days,now,function (row) {return priority(row.output_priority_raw);});
+            drawTrack('charge-working-track',arr,days,now,function (row) {return mode(row.working_mode);});
+            function when(t) {return new Date(t).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});}
+            set('charge-axis-left',when(now-days*86400000));set('charge-axis-middle',when(now-days*43200000));set('charge-axis-right',when(now));
+            var groups=modeSummary(arr),known=arr.length-groups[3].samples;
+            set('charge-mode-evidence',known?known+' of '+arr.length+' saved readings contain a recognized output priority.':
+                'Output priority was not recorded or not recognized in this history. Current DESS priority above is separate; historical SBU/Utility/Solar switching cannot be reconstructed from Line Mode.');
+            var el=document.getElementById('charge-modes-body');if(!el)return;el.replaceChildren();
+            groups.forEach(function (g) {var tr=document.createElement('tr');cell(tr,priorityLabels[g.key]);cell(tr,g.samples);cell(tr,g.line);cell(tr,g.invert);
+                cell(tr,g.loadN?value(g.loadSum/g.loadN,'W',0):'—');cell(tr,g.loadPeak===null?'—':value(g.loadPeak,'W',0));cell(tr,g.pvN?value(g.pvSum/g.pvN,'W',0):'—');el.appendChild(tr);});
+        }
+        function live(snapshot) {
+            latestLive=snapshot;
+            var inv=snapshot&&Array.isArray(snapshot.inverter)?snapshot.inverter[0]:null;
+            var w=snapshot&&snapshot.winter_diagnostics, c=w&&w.coordination&&typeof w.coordination==='object'?w.coordination:null;
+            var raw=c&&(c.loop_output_readback&&c.loop_output_readback!=='UNVERIFIED'?c.loop_output_readback:c.reported_output_priority);
+            if((!raw || priority(raw)==='unknown') && inv && priority(inv.output_priority)!=='unknown')raw=inv.output_priority;
+            else if(!raw && inv)raw=inv.output_priority;
+            var known=priority(raw);
+            set('charge-current-priority',known==='unknown'?(raw?'Unmapped: '+String(raw).slice(0,30):'Not reported'):priorityLabels[known]);
+            set('charge-priority-note',raw?'DESS reported; not automatically a verified physical readback'+(inv&&inv.sbu_trial_enabled===false?' · SBU trials OFF':''):
+                'DESS output priority unavailable · historical setting may also be absent');
+        }
+        function render(payload) {
+            var arr=sorted(payload&&payload.observations,payload&&payload.days||1,Date.now());
+            var days=payload&&payload.days||1,now=Date.now();
+            try {
+                set('charge-range-label',days===1?'24h':days===3?'72h':days+'d');
+                var latest=arr[arr.length-1],observed=latest?positive(latest.battery_current_chg):null;
+                set('charge-current-source',latest?(sourceLabels[sources[charger(latest.charger_priority)]]||'Not recorded'):'No stored data');
+                set('charge-current-amps',observed===null?'Not reported':value(observed,'A',1));
+                set('charge-current-evidence',observed===null?'No charge-current reading':observed>CHARGE_MIN_A?
+                    'Battery charging observed; source not verified':'No measured charging at last stored sample');
+                set('charge-current-voltage',latest?value(latest.battery_voltage,'V',1):'—');
+                set('charge-current-soc',latest?'SOC '+value(latest.battery_soc,'%',0)+' · '+dateTime(latest):'No stored measurements');
+                var list=events(arr,days,now);
+                renderEvents(list);renderModes(arr,days,now);drawCharts(arr,days,now,list,payload&&payload.gaps);
+                if(latestLive)live(latestLive);
+                if(typeof Chart==='function')set('charge-ui-status','');
+            } catch(error) {
+                set('charge-ui-status','Charts unavailable; see event and mode tables. Details: '+(error&&error.message||'render error'));
+                if(typeof console!=='undefined'&&console.error)console.error('Controls charge story:',error);
+            }
+        }
+        return {render:render,live:live,_test:{priority:priority,charger:charger,mode:mode,events:events,segments:segments,modeSummary:modeSummary,plot:plot,sorted:sorted,chargeOrigin:chargeOrigin,sourceCurrent:sourceCurrent}};
+    }());
+    /* END CHARGE_STORY_V2 */
+
     function renderAll(days) {
         var gaps = detectTelemetryGaps(rowsForDays(allObservations, days));
         renderTelemetryGapSummary(gaps);
         renderTransitions(transitionsForDays(days));
         renderSignificantEvents(buildSignificantEvents(allObservations, days));
-        renderOutputChart(allObservations, days, gaps);
-        renderPvChart(allObservations, days, gaps);
-        renderSourceChart(allObservations, days, gaps);
-        // Use the SAME successful history response for the readable power report.
-        // No extra fetch, no hardware calls and no effect on existing polling.
-        if (typeof window !== 'undefined' && window.dessmonitorPowerInsights) {
-            window.dessmonitorPowerInsights.render({observations:allObservations, days:days});
-        }
+        // Charging history v2 renders from the same successful API response.
+        // Only read-only history and existing read-only /control/state are used.
+        chargeStory.render({observations:allObservations, days:days, gaps:gaps});
         setText('solarRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('gridRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('sourceRangeLabel', days === 1 ? '24h' : days + ' days');
     }
     function bindRangeButtons() {
+        // Default to 72 hours on the real page, while old tests / clients
+        // without a 72h button retain their old 24h behaviour.
+        var rangeButtons = document.querySelectorAll('[data-days]');
+        var has72h = Array.prototype.some.call(rangeButtons, function(button) {
+            return Number(button.dataset.days) === 3;
+        });
+        if (has72h) currentDays = 3;
         try {
-            var saved = Number(sessionStorage.getItem('controls.days'));
-            if ([1, 2, 7].indexOf(saved) !== -1) currentDays = saved;
+            var saved = Number(sessionStorage.getItem(has72h ? 'controls.v3.days' : 'controls.days'));
+            if ((has72h ? [1,3,7] : [1,2,7]).indexOf(saved) !== -1) currentDays = saved;
         } catch (_) { /* Storage may be disabled. */ }
-        document.querySelectorAll('[data-days]').forEach(function (button) {
+        rangeButtons.forEach(function (button) {
             button.classList.toggle('active', Number(button.dataset.days) === currentDays);
             button.addEventListener('click', function () {
                 document.querySelectorAll('[data-days]').forEach(function (other) { other.classList.remove('active'); });
                 button.classList.add('active');
                 currentDays = parseInt(button.dataset.days, 10);
-                try { sessionStorage.setItem('controls.days', String(currentDays)); } catch (_) { /* Optional. */ }
+                try { sessionStorage.setItem(has72h ? 'controls.v3.days' : 'controls.days', String(currentDays)); sessionStorage.setItem('controls.days', String(currentDays)); } catch (_) { /* Optional. */ }
                 setText('loadStatus', 'Loading ' + (currentDays === 1 ? '24h' : currentDays + ' days') + ' history…');
                 load(true);
             });
@@ -522,7 +877,7 @@
     }
 
     async function loadWinterDiagnostics() {
-        if (!winterPanelPresent() || !winterRenderer() || winterLoading) return;
+        if (!winterPanelPresent() || winterLoading) return;
         winterLoading = true;
         var controller = new AbortController();
         winterController = controller;
@@ -540,6 +895,7 @@
             var payload = await response.json();
             if (!payload || typeof payload !== 'object') throw new Error('Invalid response');
             var render = winterRenderer();
+            chargeStory.live(payload.snapshot || null);
             if (render) render(payload.snapshot || null);
         } catch (error) {
             renderWinterUnavailable();

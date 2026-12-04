@@ -7,11 +7,10 @@
     <link rel="stylesheet" href="/static/vendor/bulma/1.0.4/bulma.min.css">
     <link rel="stylesheet" href="/static/dashboard.css">
     <link rel="stylesheet" href="/static/controls.css">
-    <link rel="stylesheet" href="/static/controls_power_insights.css">
+    <link rel="stylesheet" href="/static/controls_power_insights.css?v=charge-story-20261204-source-evidence-v4">
     <script defer src="/static/dashboard.js"></script>
     <script defer src="/static/vendor/chart.umd.min.js"></script>
-    <script defer src="/static/controls.js"></script>
-    <script defer src="/static/controls_power_insights.js"></script>
+    <script defer src="/static/controls.js?v=charge-story-20261204-source-evidence-v4"></script>
 </head>
 <body>
 
@@ -46,8 +45,8 @@
             <div class="dm-analytics-sub" id="sourceChangesCount">Loading…</div>
         </div>
         <div class="dm-daterange" role="group" aria-label="Time range">
-            <button class="dm-range-btn active" data-days="1">24h</button>
-            <button class="dm-range-btn" data-days="2">48h</button>
+            <button class="dm-range-btn" data-days="1">24h</button>
+            <button class="dm-range-btn active" data-days="3">72h</button>
             <button class="dm-range-btn" data-days="7">7d</button>
         </div>
     </div>
@@ -55,6 +54,108 @@
     <!-- Load status / error -->
     <p id="loadStatus" class="dm-mono dm-load-status" role="status" aria-live="polite" >Loading…</p>
 
+    <!-- BEGIN COMPACT_CHARGE_V3: immediate charts, then load and events. -->
+    <section class="dm-chart-section dm-charge-overview" aria-labelledby="chargeStateTitle">
+        <div class="dm-charge-overview-head">
+            <h2 class="dm-section-label" id="chargeStateTitle">CHARGING &amp; BATTERY · LAST <span id="charge-range-label">72h</span></h2>
+            <p>Stored measurements. Both charts use the same time axis; switching time is the first saved observation.</p>
+        </div>
+        <div class="dm-charge-primary-grid">
+            <section class="dm-card dm-charge-card" aria-labelledby="chargeCurrentTitle">
+                <h3 id="chargeCurrentTitle" class="dm-charge-panel-title">Charging current · Utility / Solar <span>A</span></h3>
+                <p class="dm-charge-hint"><b>Pink:</b> likely Utility charging (mains allowed, PV nearly zero, grid present). <b>Thin yellow:</b> likely Solar charging (Solar-only setting and PV present). <b>Grey dotted:</b> measured charging current whose source cannot be separated. These are <strong>inferences, not separately measured currents</strong>.</p>
+                <div class="dm-charge-chart dm-charge-chart--primary"><canvas id="sourceChart" aria-label="Nonnegative battery charging current attributed only where Utility or Solar evidence is sufficient, otherwise unattributed; 72-hour history"></canvas></div>
+                <div class="dm-charge-key"><span><i class="dm-charge-dot dm-charge-dot--grid"></i>Utility · likely</span><span><i class="dm-charge-dot dm-charge-dot--sun"></i>Solar · likely</span><span><i class="dm-charge-dot dm-charge-dot--unknown"></i>Source unknown</span></div>
+                <p class="dm-charge-evidence" id="charge-sources-evidence">Awaiting saved charge observations…</p>
+            </section>
+            <section class="dm-card dm-charge-card" aria-labelledby="voltageChargeTitle">
+                <h3 id="voltageChargeTitle" class="dm-charge-panel-title">Battery voltage <span>V</span></h3>
+                <p class="dm-charge-hint"><b>Green line:</b> measured voltage. Purple triangles mark changes to the charging setting. Compare the same time on the left.</p>
+                <div class="dm-charge-chart dm-charge-chart--primary"><canvas id="outputChart" aria-label="Historical battery voltage on the same time axis as charge current"></canvas></div>
+                <div class="dm-charge-key"><span><i class="dm-charge-dot dm-charge-dot--solar"></i>Battery V</span><span><i class="dm-charge-dot dm-charge-dot--mains"></i>Setting changed</span></div>
+            </section>
+        </div>
+        <div class="dm-charge-compact-status" aria-label="Latest recorded state">
+            <span>Charge <strong id="charge-current-amps">—</strong></span>
+            <span>Battery <strong id="charge-current-voltage">—</strong></span>
+            <span>Charger setting <strong id="charge-current-source">—</strong></span>
+            <span>Output priority <strong id="charge-current-priority">—</strong></span>
+            <span class="dm-charge-status-secondary" id="charge-current-soc">—</span>
+            <span class="dm-charge-status-secondary" id="charge-current-evidence">—</span>
+            <span class="dm-charge-status-secondary" id="charge-priority-note">—</span>
+        </div>
+        <p id="charge-ui-status" class="dm-charge-ui-error" role="status" aria-live="polite"></p>
+    </section>
+
+    <div class="dm-charge-load-grid dm-chart-section">
+        <section class="dm-card dm-charge-card" aria-labelledby="pvLoadTitle">
+            <h2 class="dm-charge-panel-title" id="pvLoadTitle">AC load and solar input <span>W</span></h2>
+            <p class="dm-charge-hint">Yellow: AC output load. Blue: solar PV input. Neither line proves which source physically supplied the load.</p>
+            <div class="dm-charge-chart dm-charge-chart--load"><canvas id="pvChart" aria-label="Historical AC output load and PV power in watts"></canvas></div>
+        </section>
+        <section class="dm-card dm-charge-card dm-charge-mode-summary" aria-labelledby="outputModesTitle">
+            <h2 class="dm-charge-panel-title" id="outputModesTitle">Output priority <span>Utility / SBU / Solar</span></h2>
+            <p class="dm-charge-hint">Reported settings in saved rows, <b>not</b> verified physical source. Line/Invert remains a separate working mode.</p>
+            <div class="dm-events-scroll" role="region" tabindex="0" aria-label="AC load by output priority">
+                <table class="dm-table dm-table-compact dm-charge-modes-table"><thead><tr>
+                    <th>Priority</th><th>Samples</th><th>Line</th><th>Invert</th><th>Mean load</th><th>Peak</th><th>PV</th>
+                </tr></thead><tbody id="charge-modes-body"><tr><td colspan="7">Loading…</td></tr></tbody></table>
+            </div>
+            <p class="dm-charge-hint" id="charge-mode-evidence">Historical output priority unavailable until the API loads.</p>
+            <details class="dm-charge-track-details"><summary>Sampled priority / working-mode timeline</summary>
+                <div class="dm-charge-mode-label">Output priority</div>
+                <div class="dm-charge-mode-track" id="charge-priority-track" aria-label="Sampled Utility SBU Solar setting"></div>
+                <div class="dm-charge-mode-label">Working mode</div>
+                <div class="dm-charge-mode-track" id="charge-working-track" aria-label="Sampled Line or Invert working mode"></div>
+                <div class="dm-charge-range"><span id="charge-axis-left">—</span><span id="charge-axis-middle">—</span><span id="charge-axis-right">—</span></div>
+            </details>
+        </section>
+    </div>
+    <!-- END COMPACT_CHARGE_V3 -->
+
+    <section class="dm-chart-section" aria-labelledby="significantEventsTitle">
+        <h2 class="dm-section-label" id="significantEventsTitle">
+            CHARGING &amp; MODE CHANGES · TIME / VOLTAGE / LOAD
+            <span class="dm-section-label-note" id="significant-events-count"></span>
+        </h2>
+        <div class="dm-card">
+            <p class="dm-events-hint">
+                Stored events: charger setting, output priority, operating mode, charging on/off, SOC (±5&nbsp;%) or battery voltage (±0.3&nbsp;V).
+                Use the range buttons above to narrow the window.
+            </p>
+            <div class="table-container">
+                <table class="dm-table dm-table-compact" id="significantEventsTable">
+                    <thead><tr>
+                        <th>When</th><th>Charger setting</th><th>Operating mode</th><th>SOC</th>
+                        <th>Bat V</th><th>PV</th><th>Duration</th><th>Output priority (raw)</th><th>AC load</th><th>Charge A</th>
+                    </tr></thead>
+                    <tbody id="significantEventsBody">
+                        <tr><td colspan="10" class="dm-mono dm-centered-dim" >Loading…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+
+    <details class="dm-card dm-charge-secondary">
+        <summary>Charging starts / stops · exact saved sample evidence <span id="charge-events-count">—</span></summary>
+    <section class="dm-chart-section" aria-labelledby="chargeEventsTitle">
+        <h2 class="dm-section-label" id="chargeEventsTitle">WHEN DID CHARGING CHANGE?</h2>
+        <div class="dm-card dm-charge-card">
+            <p class="dm-charge-hint">Mains charging becomes <b>permitted</b> when the recorded setting changes to Solar + mains; actual battery charging is distinguished by the measured charge current. Time and voltage are taken from the first saved sample showing the new condition.</p>
+            <div class="dm-events-scroll" role="region" tabindex="0" aria-label="Charger and battery charging events">
+                <table class="dm-table dm-table-compact dm-charge-events-table"><thead><tr>
+                    <th>Recorded at</th><th>What changed</th><th>Charger setting</th><th>Output mode</th><th>Battery V</th><th>SOC</th><th>Charge A</th><th>AC input V</th><th>PV W</th><th>Load W</th><th>Output priority</th>
+                </tr></thead><tbody id="charge-events-body"><tr><td colspan="11">Waiting for history…</td></tr></tbody></table>
+            </div>
+        </div>
+    </section>
+
+    </details>
+
+    <details class="dm-charge-advanced" id="controls-advanced-details">
+        <summary>Additional KPIs, coordination diagnostics, telemetry gaps and legacy mode transitions</summary>
     <!-- ── KPI strip ──────────────────────────────────────────── -->
     <div class="dm-kpi-strip">
 
@@ -172,90 +273,6 @@
         <a href="/controls/decisions#operational-events">Operational events</a>
     </aside>
 
-    <!-- Operator power diagnostics: one history request, presentation only. -->
-    <section class="dm-chart-section" aria-labelledby="powerCurrentTitle">
-        <h2 class="dm-section-label" id="powerCurrentTitle">Power path · last recorded measurement</h2>
-        <div class="dm-card dm-power-card-padding">
-            <p class="dm-power-intro">Output priority is a <strong>reported setting</strong> (Utility / SBU / Solar),
-                while Line/Invert is the <strong>reported operating mode</strong>. Neither alone verifies
-                whether solar, battery or grid physically powered the load. Charger source is a separate setting.</p>
-            <div class="dm-power-kpis">
-                <div class="dm-power-metric"><div class="dm-power-metric-name">Output priority · DESS reported</div>
-                    <div id="power-priority-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help">Configured preference, not observed switching</div></div>
-                <div class="dm-power-metric"><div class="dm-power-metric-name">Operating mode · reported</div>
-                    <div id="power-operating-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help">Line / Invert · not the output-priority setting</div></div>
-                <div class="dm-power-metric"><div class="dm-power-metric-name">AC output load</div>
-                    <div id="power-load-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help" id="power-load-percent">Rated-load percentage: —</div></div>
-                <div class="dm-power-metric"><div class="dm-power-metric-name">PV power</div>
-                    <div id="power-pv-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help">Recorded PV input power, not load allocation</div></div>
-                <div class="dm-power-metric"><div class="dm-power-metric-name">Battery charger source · setting</div>
-                    <div id="power-charger-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help">Solar only ≠ solar powering the load</div></div>
-                <div class="dm-power-metric"><div class="dm-power-metric-name">Latest stored sample</div>
-                    <div id="power-last-value" class="dm-power-metric-value">—</div>
-                    <div class="dm-power-metric-help">Historical record, not live measurement</div></div>
-            </div>
-            <p class="dm-power-caveat" id="power-receipt-caveat">Waiting for measurement status…</p>
-        </div>
-    </section>
-
-    <section class="dm-chart-section" aria-labelledby="powerTimelineTitle">
-        <h2 class="dm-section-label" id="powerTimelineTitle">Reported modes · sampled timeline</h2>
-        <div class="dm-card dm-power-card-padding">
-            <p class="dm-power-intro">Coloured intervals connect <em>adjacent stored readings</em> less than 20 minutes apart.
-                Hatched background means no supported interval. These are not continuous device readbacks;
-                exact switching times and actual load power source cannot be inferred.</p>
-            <div class="dm-power-band">
-                <div class="dm-power-band-head"><strong>Operating mode · Line / Invert</strong><span class="dm-power-band-note" id="power-mode-gap-note"></span></div>
-                <div class="dm-power-track" id="power-lane-operating" aria-label="Reported operating mode by stored measurements"></div>
-            </div>
-            <div class="dm-power-band">
-                <div class="dm-power-band-head"><strong>Output priority setting · Utility / SBU / Solar</strong><span class="dm-power-band-note" id="power-priority-gap-note"></span></div>
-                <div class="dm-power-track" id="power-lane-priority" aria-label="Reported output priority setting by stored measurements"></div>
-            </div>
-            <div class="dm-power-band">
-                <div class="dm-power-band-head"><strong>Battery charger setting · separate from output source</strong><span class="dm-power-band-note" id="power-charger-gap-note"></span></div>
-                <div class="dm-power-track" id="power-lane-charger" aria-label="Reported battery charger source setting by stored measurements"></div>
-            </div>
-            <div class="dm-power-time-axis"><span id="power-range-start">—</span><span id="power-range-mid">—</span><span id="power-range-end">—</span></div>
-        </div>
-    </section>
-
-    <div class="dm-grid-2 dm-chart-section dm-power-chart-grid">
-        <section aria-labelledby="powerVoltageTitle">
-            <h2 class="dm-section-label" id="powerVoltageTitle">Battery voltage · measured V</h2>
-            <div class="dm-card dm-power-card-padding">
-                <p class="dm-power-chart-hint">Voltage only. Operating mode is shown separately above; gaps are not connected.</p>
-                <div class="dm-power-chart-wrap"><canvas id="powerVoltageChart" aria-label="Historical battery voltage in volts"></canvas></div>
-            </div>
-        </section>
-        <section aria-labelledby="powerWattsTitle">
-            <h2 class="dm-section-label" id="powerWattsTitle">AC output load and PV · measured W</h2>
-            <div class="dm-card dm-power-card-padding">
-                <p class="dm-power-chart-hint">Yellow: AC load. Blue: PV input. PV output is not a verified allocation to AC load.</p>
-                <div class="dm-power-chart-wrap"><canvas id="powerWattsChart" aria-label="Historical inverter output load and PV power in watts"></canvas></div>
-            </div>
-        </section>
-    </div>
-    <p id="power-chart-fallback" class="dm-power-chart-hint" role="status"></p>
-
-    <section class="dm-chart-section" aria-labelledby="powerLoadByPriorityTitle">
-        <h2 class="dm-section-label" id="powerLoadByPriorityTitle">Load observed with each reported output priority <span class="dm-section-label-note" id="power-sample-count"></span></h2>
-        <div class="dm-card dm-power-card-padding">
-            <p class="dm-power-intro">Simple statistics of <strong>saved samples</strong>, grouped by reported priority and operating mode.
-                Zero samples means that mode was not recorded in the selected range, not that it consumed zero energy.
-                This is <strong>not</strong> an energy (kWh) estimate or verified source allocation.</p>
-            <div class="dm-power-table-scroll" tabindex="0" role="region" aria-label="Observed output load by reported output priority">
-                <table class="dm-table dm-table-compact dm-power-readings-table"><thead><tr>
-                    <th>Output priority · setting</th><th>Operating mode</th><th>Samples</th><th>Mean AC load</th><th>Peak AC load</th><th>Mean PV power</th>
-                </tr></thead><tbody id="power-load-by-priority"><tr><td colspan="6">Loading…</td></tr></tbody></table>
-            </div>
-        </div>
-    </section>
 
     <!-- ── Events log ─────────────────────────────────────────── -->
     <section class="dm-chart-section" aria-labelledby="eventsTitle">
@@ -294,29 +311,8 @@
         </div>
     </section>
 
-    <section class="dm-chart-section" aria-labelledby="significantEventsTitle">
-        <h2 class="dm-section-label" id="significantEventsTitle">
-            Significant changes
-            <span class="dm-section-label-note" id="significant-events-count"></span>
-        </h2>
-        <div class="dm-card">
-            <p class="dm-events-hint">
-                Only rows where charger setting, reported output priority, mode, SOC (±5&nbsp;%) or battery voltage (±0.3&nbsp;V) changed.
-                Use the range buttons above to narrow the window.
-            </p>
-            <div class="table-container">
-                <table class="dm-table dm-table-compact" id="significantEventsTable">
-                    <thead><tr>
-                        <th>When</th><th>Charger setting</th><th>Operating mode</th><th>SOC</th>
-                        <th>Bat V</th><th>PV</th><th>Duration</th><th>Output priority (raw)</th><th>AC load</th>
-                    </tr></thead>
-                    <tbody id="significantEventsBody">
-                        <tr><td colspan="9" class="dm-mono dm-centered-dim" >Loading…</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </section>
+
+    </details>
 
 </main>
 </body>

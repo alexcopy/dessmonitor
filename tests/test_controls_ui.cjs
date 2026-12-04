@@ -342,9 +342,10 @@ test('failed refresh retains both tables and empty history shows both empty stat
     assert.equal(ui.elements.eventsBody.textContent, 'No observed output-mode transitions in this period.');
 });
 
-test('template keeps both independent tables in order', () => {
+test('compact template shows changes before advanced transitions, with unique table IDs', () => {
     const html = fs.readFileSync(path.join(root, 'app/web/templates/controls.html'), 'utf8');
-    assert.ok(html.indexOf('id="eventsTable"') < html.indexOf('id="significantEventsTable"'));
+    assert.ok(html.indexOf('id="significantEventsTable"') < html.indexOf('id="controls-advanced-details"'));
+    assert.ok(html.indexOf('id="controls-advanced-details"') < html.indexOf('id="eventsTable"'));
     for (const id of ['eventsTable', 'eventsBody', 'events-count', 'significantEventsTable', 'significantEventsBody', 'significant-events-count']) {
         assert.equal((html.match(new RegExp(`id="${id}"`, 'g')) || []).length, 1);
     }
