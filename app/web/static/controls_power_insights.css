@@ -1,45 +1,63 @@
-/* Readable, measurement-aware inverter diagnostics. No effects on device control. */
-.dm-power-intro {margin:0 0 .95rem; color:var(--text-dim); font-size:.85rem; line-height:1.6; max-width:78rem;}
-.dm-power-kpis {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.7rem;}
-.dm-power-metric {min-width:0; background:var(--surface2); border:1px solid var(--border); border-radius:9px; padding:.8rem .95rem;}
-.dm-power-metric-name {font-size:.7rem; color:var(--text-dim); letter-spacing:.035em; margin:0 0 .28rem;}
-.dm-power-metric-value {font:700 clamp(.9rem,1.4vw,1.22rem)/1.35 var(--mono); color:var(--text); overflow-wrap:anywhere;}
-.dm-power-metric-help {font-size:.7rem; color:var(--text-dim); margin-top:.25rem; line-height:1.5;}
-.dm-power-tone-utility,.dm-power-tone-line {color:#6db8f7!important;}
-.dm-power-tone-sbu,.dm-power-tone-invert {color:#f0ba57!important;}
-.dm-power-tone-solar,.dm-power-tone-solar_only {color:#42c9a3!important;}
-.dm-power-tone-unknown,.dm-power-tone-other {color:var(--text-dim)!important;}
-.dm-power-caveat {font-size:.75rem; color:var(--text-dim); line-height:1.5; padding:.65rem .8rem; border-left:3px solid var(--amber); background:var(--surface2); border-radius:5px; margin-top:.9rem;}
-.dm-power-band {margin-bottom:1rem;}
-.dm-power-band-head {display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:.25rem 1rem; font-size:.81rem; margin-bottom:.4rem;}
-.dm-power-band-head strong {font-weight:650; color:var(--text);}
-.dm-power-band-note {font-size:.72rem; color:var(--text-dim);}
-.dm-power-track {position:relative; width:100%; height:35px; border-radius:6px; background:repeating-linear-gradient(135deg,rgba(148,163,184,.09) 0,rgba(148,163,184,.09) 5px,rgba(148,163,184,.025) 5px,rgba(148,163,184,.025) 10px); border:1px solid var(--border); overflow:hidden;}
-.dm-power-segment {position:absolute; top:0; bottom:0; min-width:0; display:flex; align-items:center; justify-content:center; color:#06131c; font:650 .68rem var(--mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-right:1px solid rgba(7,20,30,.5);}
-.dm-power-segment--utility,.dm-power-segment--line {background:#6db8f7;}
-.dm-power-segment--sbu,.dm-power-segment--invert {background:#f0ba57;}
-.dm-power-segment--solar,.dm-power-segment--solar_only {background:#42c9a3;}
-.dm-power-segment--solar_priority {background:#ded16b;}
-.dm-power-segment--solar_and_mains {background:#b196ef;}
-.dm-power-segment--other {background:#9aa8b6;}
-.dm-power-lane-empty {position:absolute; left:0; right:0; top:50%; transform:translateY(-50%); color:var(--text-dim); text-align:center; font-size:.75rem; pointer-events:none;}
-.dm-power-time-axis {display:flex; justify-content:space-between; gap:.5rem; color:var(--text-dim); font:.7rem var(--mono); margin-top:.3rem;}
-.dm-power-chart-hint {margin:.35rem 0 .9rem; color:var(--text-dim); font-size:.76rem; line-height:1.5;}
-.dm-power-chart-wrap {position:relative; height:250px; min-width:0;}
-.dm-power-chart-wrap canvas {display:block; width:100%; height:100%;}
-.dm-power-chart-grid > section {min-width:0;}
-.dm-power-readings-table {width:100%; min-width:620px;}
-.dm-power-readings-table th {font-size:.7rem; white-space:nowrap;}
-.dm-power-readings-table td {font-size:.82rem;}
-.dm-power-table-scroll {overflow-x:auto; max-width:100%;}
-.dm-power-card-padding {padding:1rem 1.2rem;}
-@media (max-width:900px) {.dm-power-kpis {grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media (max-width:560px) {
- .dm-power-kpis {grid-template-columns:1fr 1fr; gap:.5rem;}
- .dm-power-metric {padding:.7rem;}
- .dm-power-metric-value {font-size:.92rem;}
- .dm-power-card-padding {padding:.85rem;}
- .dm-power-chart-wrap {height:225px;}
- .dm-power-time-axis {font-size:.61rem;}
-}
-@media (max-width:360px) {.dm-power-kpis {grid-template-columns:1fr;}}
+/* Controls v3: charts first, shared 72h axis; display-only. */
+.dm-charge-overview {margin-top:.35rem;}
+.dm-charge-overview-head {display:flex;align-items:baseline;justify-content:space-between;gap:.6rem 1.2rem;flex-wrap:wrap;margin-bottom:.65rem;}
+.dm-charge-overview-head h2 {margin:0;}
+.dm-charge-overview-head p {font-size:.74rem;color:var(--text-dim);margin:0;line-height:1.5;}
+.dm-charge-primary-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;align-items:stretch;}
+.dm-charge-card {min-width:0;padding:1rem 1.05rem;}
+.dm-charge-panel-title {color:var(--text);font-size:.96rem;line-height:1.35;font-weight:700;margin:0 0 .4rem;letter-spacing:.1px;}
+.dm-charge-panel-title span {font:600 .72rem var(--mono);color:var(--text-dim);}
+.dm-charge-hint {color:var(--text-dim);font-size:.73rem;line-height:1.5;margin:0 0 .7rem;}
+.dm-charge-hint b {color:var(--text);}
+.dm-charge-chart {position:relative;height:235px;min-height:235px;}
+.dm-charge-chart--primary {height:286px;min-height:286px;}
+.dm-charge-chart--load {height:260px;min-height:260px;}
+.dm-charge-chart canvas {display:block;width:100%!important;height:100%!important;}
+.dm-charge-key {display:flex;gap:.4rem 1.15rem;flex-wrap:wrap;margin-top:.45rem;font-size:.69rem;color:var(--text-dim);}
+.dm-charge-dot {display:inline-block;width:9px;height:9px;border-radius:2px;vertical-align:middle;margin-right:.32rem;}
+.dm-charge-dot--current {background:#ffca62;}
+.dm-charge-dot--grid {background:#ff39b9;}
+.dm-charge-dot--sun {background:#ffd36a;}
+.dm-charge-dot--unknown {background:#9aa7b5;}
+.dm-charge-evidence {color:var(--text-dim);font-size:.72rem;line-height:1.55;margin:.58rem 0 0;border-top:1px solid var(--border);padding-top:.5rem;}
+.dm-charge-dot--mains {background:#b08cfa;}
+.dm-charge-dot--solar {background:#2ec3a3;}
+.dm-charge-dot--utility,.dm-charge-dot--line {background:#64b5f6;}
+.dm-charge-dot--sbu,.dm-charge-dot--invert {background:#ffca62;}
+.dm-charge-compact-status {display:flex;align-items:center;gap:.4rem 1.3rem;flex-wrap:wrap;margin-top:.75rem;padding:.7rem .85rem;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:.75rem;color:var(--text-dim);}
+.dm-charge-compact-status strong {color:var(--text);font:700 .88rem var(--mono);white-space:nowrap;}
+.dm-charge-status-secondary {font-size:.68rem;line-height:1.35;}
+.dm-charge-ui-error {color:var(--amber);font-size:.78rem;margin:.5rem 0 0;}
+.dm-charge-ui-error:empty {display:none;}
+.dm-charge-load-grid {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(380px,1fr);gap:.85rem;align-items:stretch;}
+.dm-charge-mode-summary {min-width:0;}
+.dm-charge-modes-table {width:100%;min-width:520px;}
+.dm-charge-modes-table td,.dm-charge-modes-table th {white-space:nowrap;padding:.37rem .4rem;font-size:.7rem;}
+.dm-charge-mode-summary #charge-mode-evidence {margin:.65rem 0;}
+.dm-charge-track-details {border-top:1px solid var(--border);padding-top:.5rem;margin-top:.45rem;}
+.dm-charge-track-details summary {color:var(--teal);font-size:.72rem;cursor:pointer;}
+.dm-charge-mode-label {font-size:.68rem;font-weight:600;margin:.6rem 0 .23rem;color:var(--text-dim);}
+.dm-charge-mode-track {height:24px;position:relative;border:1px solid var(--border);border-radius:5px;overflow:hidden;background:repeating-linear-gradient(135deg,rgba(148,163,184,.11) 0 5px,rgba(148,163,184,.03) 5px 10px);}
+.dm-charge-mode-segment {position:absolute;top:0;bottom:0;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;color:#07151b;font:600 .62rem var(--mono);}
+.dm-charge-mode-segment--utility,.dm-charge-mode-segment--line {background:#64b5f6;}
+.dm-charge-mode-segment--sbu,.dm-charge-mode-segment--invert {background:#ffca62;}
+.dm-charge-mode-segment--solar {background:#2ec3a3;}
+.dm-charge-mode-segment--unknown,.dm-charge-mode-segment--other {background:#929baa;}
+.dm-charge-track-empty {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:.68rem;color:var(--text-dim);}
+.dm-charge-range {display:flex;justify-content:space-between;gap:1rem;margin-top:.28rem;color:var(--text-dim);font:.63rem var(--mono);}
+.dm-charge-advanced {margin:1.2rem 0 2rem;border:1px solid var(--border);border-radius:10px;padding:.7rem 1rem;background:var(--surface);}
+.dm-charge-advanced>summary {cursor:pointer;font-size:.82rem;color:var(--text-dim);}
+.dm-charge-advanced[open]>summary {margin-bottom:1rem;color:var(--text);}
+.dm-charge-advanced .dm-kpi-strip {margin:0 0 1rem;}
+.dm-charge-events-table {min-width:920px;width:100%;}
+.dm-charge-events-table th,.dm-charge-events-table td {white-space:nowrap;font-size:.72rem;}
+.dm-charge-event-allowed {color:#b99bf9;font-weight:700;}
+.dm-charge-event-observed {color:#ffca62;font-weight:700;}
+.dm-charge-event-disabled {color:#2ec3a3;font-weight:700;}
+.dm-charge-secondary {margin-top:1rem;}
+.dm-charge-secondary>summary {cursor:pointer;color:var(--teal);font-size:.8rem;}
+.dm-charge-secondary[open]>summary {margin-bottom:.65rem;}
+#significantEventsTable th,#significantEventsTable td {white-space:nowrap;}
+@media(max-width:1050px){.dm-charge-load-grid {grid-template-columns:1fr;} }
+@media(max-width:850px){.dm-charge-primary-grid {grid-template-columns:1fr;}.dm-charge-overview-head {display:block;}.dm-charge-overview-head p{margin-top:.4rem;} }
+@media(max-width:480px){.dm-charge-card {padding:.75rem;}.dm-charge-chart--primary,.dm-charge-chart--load {height:235px;min-height:235px;}.dm-charge-compact-status {gap:.3rem .8rem;} }
