@@ -136,7 +136,8 @@
             var batTenths = typeof row.battery_voltage === 'number' && Number.isFinite(row.battery_voltage)
                 ? Math.round(row.battery_voltage * 10) : null;
             var src = row.charger_priority || '—', mode = row.working_mode || '—';
-            var changed = !prev || src !== prev.src || mode !== prev.mode ||
+            var priority = row.output_priority_raw || '—';
+            var changed = !prev || src !== prev.src || mode !== prev.mode || priority !== prev.priority ||
                 (soc !== null && prev.soc !== null && Math.abs(soc - prev.soc) >= 5) ||
                 (batTenths !== null && prev.batTenths !== null && Math.abs(batTenths - prev.batTenths) >= 3);
             if (!changed) return;
@@ -145,8 +146,8 @@
             }
             events.push({ time: row.time, duration: null, src: src, mode: mode,
                 soc: soc, batV: batTenths === null ? null : batTenths / 10,
-                pvW: row.pv_power_w, outW: row.output_power_w });
-            prev = { src: src, mode: mode, soc: soc, batTenths: batTenths };
+                pvW: row.pv_power_w, outW: row.output_power_w, priority: priority });
+            prev = { src: src, mode: mode, priority: priority, soc: soc, batTenths: batTenths };
         });
         return events.reverse();
     }
@@ -236,7 +237,7 @@
         setText('significant-events-count', events.length + ' event' + (events.length !== 1 ? 's' : ''));
         if (!events.length) {
             var empty = document.createElement('tr'), cell = document.createElement('td');
-            cell.colSpan = 7;
+            cell.colSpan = 9;
             cell.className = 'dm-mono';
             cell.style.textAlign = 'center';
             cell.style.color = 'var(--text-dim)';
@@ -261,6 +262,8 @@
             td_(row, event.batV === null ? '—' : event.batV.toFixed(1) + ' V', 'dm-mono');
             td_(row, typeof event.pvW === 'number' && Number.isFinite(event.pvW) ? Math.round(event.pvW) + ' W' : '—', 'dm-mono');
             td_(row, event.duration === null ? '…' : fmtSignificantDuration(event.duration), 'dm-mono');
+            td_(row, event.priority === '—' ? 'Unreported' : event.priority, 'dm-mono');
+            td_(row, fmtValue(event.outW, 'W', 0), 'dm-mono');
             fragment.appendChild(row);
         });
         body.appendChild(fragment);
@@ -422,6 +425,11 @@
         renderOutputChart(allObservations, days, gaps);
         renderPvChart(allObservations, days, gaps);
         renderSourceChart(allObservations, days, gaps);
+        // Use the SAME successful history response for the readable power report.
+        // No extra fetch, no hardware calls and no effect on existing polling.
+        if (typeof window !== 'undefined' && window.dessmonitorPowerInsights) {
+            window.dessmonitorPowerInsights.render({observations:allObservations, days:days});
+        }
         setText('solarRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('gridRangeLabel', days === 1 ? '24h' : days + ' days');
         setText('sourceRangeLabel', days === 1 ? '24h' : days + ' days');

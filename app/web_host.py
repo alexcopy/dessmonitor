@@ -51,6 +51,8 @@ _STATIC_ALLOWLIST: frozenset[str] = frozenset({
     "devices-editor.js",
     "controls.js",
     "controls.css",
+    "controls_power_insights.js",
+    "controls_power_insights.css",
     "settings.js",
     "adaptive_decisions.js",
     "adaptive_decisions.css",
