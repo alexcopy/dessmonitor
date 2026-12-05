@@ -67,11 +67,11 @@
         var gaps = [], previous = null;
         sortedRows(rows).forEach(function (row) {
             var end = Date.parse(row.time);
-            if (previous && end - previous.end > GAP_MS) {
+            if (previous && chargeStory.isPlotGap(previous.row, row)) {
                 gaps.push({start: previous.time, end: row.time, startMs: previous.end, endMs: end,
                     durationMs: end - previous.end});
             }
-            previous = {time: row.time, end: end};
+            previous = {time: row.time, end: end, row: row};
         });
         return gaps;
     }
@@ -87,7 +87,7 @@
         var list = document.getElementById('telemetryGapList');
         if (summary) summary.textContent = gaps.length
             ? 'No stored measurements · ' + gaps.length + ' interval' + (gaps.length === 1 ? '' : 's') +
-                ' longer than 20 minutes (does not prove a DESS outage).'
+                ' beyond the display tolerance (20 min active/unknown; 60 min idle-like). Connection status unknown.'
             : 'No long gaps between saved measurements in the selected period.';
         if (details) details.hidden = !gaps.length;
         if (!list) return;
@@ -425,7 +425,10 @@
     /* BEGIN CHARGE_STORY_V2: compact 72h charts inside already-working controls.js */
     var chargeStory = (function () {
         'use strict';
-        var GAP_LIMIT = 20 * 60 * 1000;
+        var GAP_LIMIT = 20 * 60 * 1000; // Keep the original event / setting continuity limit.
+        // Display tolerance only; NOT the actual checkpoint interval or proof of connectivity.
+        // The collector allows 15 min checkpoints in validated stable grid night.
+        var IDLE_PLOT_GAP_LIMIT = 60 * 60 * 1000;
         var CHARGE_MIN_A = 0.5; // Display-only event threshold, NOT a control threshold.
         var sources = {solar_only: 0, solar_priority: 1, solar_and_mains: 2};
         var sourceLabels = ['Solar only', 'Solar priority', 'Solar + mains'];
@@ -508,11 +511,26 @@
             });
             return found.reverse();
         }
+        // Only relax the visual gap threshold for two compatible idle-like samples.
+        // History has no per-row sun-times / scheduled checkpoint interval, so this
+        // is a presentation heuristic, not a claim that the intervening night was healthy.
+        function idlePlotSample(row) {
+            var pv=positive(row.pv_power_w), voltage=number(row.battery_voltage);
+            return mode(row.working_mode)==='line' && priority(row.output_priority_raw)==='utility' &&
+                charger(row.charger_priority)==='solar_only' && row.battery_current_chg===0 &&
+                pv!==null && pv<=PV_NEAR_ZERO_W && voltage!==null && voltage>=25.5;
+        }
+        function plotGapLimit(left, right) {
+            return idlePlotSample(left) && idlePlotSample(right) ? IDLE_PLOT_GAP_LIMIT : GAP_LIMIT;
+        }
+        function isPlotGap(left, right) {
+            return ts(right.time)-ts(left.time)>plotGapLimit(left,right);
+        }
         function gapRange(rows) {
             var result=[];
             for (var i=1;i<rows.length;i++) {
                 var a=ts(rows[i-1].time),b=ts(rows[i].time);
-                if (b-a>GAP_LIMIT) result.push({a:a,b:b});
+                if (isPlotGap(rows[i-1],rows[i])) result.push({a:a,b:b});
             }
             return result;
         }
@@ -552,8 +570,8 @@
             var result=[],prev=null;
             rows.forEach(function (row) {
                 var x=ts(row.time);
-                if (prev!==null && x-prev>GAP_LIMIT) result.push({x:prev+1,y:null});
-                result.push({x:x,y:accessor(row)}); prev=x;
+                if (prev!==null && isPlotGap(prev,row)) result.push({x:ts(prev.time)+1,y:null});
+                result.push({x:x,y:accessor(row)}); prev=row;
             });
             return result;
         }
@@ -774,7 +792,7 @@
                 if(typeof console!=='undefined'&&console.error)console.error('Controls charge story:',error);
             }
         }
-        return {render:render,live:live,_test:{priority:priority,charger:charger,mode:mode,events:events,segments:segments,modeSummary:modeSummary,plot:plot,sorted:sorted,chargeOrigin:chargeOrigin,sourceCurrent:sourceCurrent}};
+        return {render:render,live:live,isPlotGap:isPlotGap,_test:{priority:priority,charger:charger,mode:mode,events:events,segments:segments,modeSummary:modeSummary,plot:plot,sorted:sorted,chargeOrigin:chargeOrigin,sourceCurrent:sourceCurrent}};
     }());
     /* END CHARGE_STORY_V2 */
 
