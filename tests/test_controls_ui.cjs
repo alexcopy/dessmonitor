@@ -350,3 +350,19 @@ test('compact template shows changes before advanced transitions, with unique ta
         assert.equal((html.match(new RegExp(`id="${id}"`, 'g')) || []).length, 1);
     }
 });
+
+// Real page load path: plot shading and the gap summary must agree.
+test('idle-like intervals up to 60 min do not show a storage gap, but active and longer gaps do', async () => {
+    const idle = {output_priority_raw:'Utility', battery_voltage:26.0, battery_current_chg:0, pv_power_w:0};
+    for (const [interval, change, expected] of [[30, {}, 0], [60, {}, 0], [61, {}, 1], [30, {battery_current_chg:2}, 1]]) {
+        const now = Date.now();
+        const rows = [row(0, {...idle, time:new Date(now-(interval+2)*60000).toISOString()}),
+            row(0, {...idle, ...change, time:new Date(now-2*60000).toISOString()})];
+        const ui = setup(async () => response(history(rows)), {}, true);
+        await tick();
+        assert.equal(ui.chartInstances.length, 3);
+        assert.ok(ui.chartInstances.every(c=>c.options.plugins.telemetryGaps.gaps.length===expected));
+        assert.equal(ui.elements.telemetryGapDetails.hidden, expected===0);
+        assert.equal(ui.chartInstances[0].data.datasets[0].data.length, expected ? 3 : 2);
+    }
+});

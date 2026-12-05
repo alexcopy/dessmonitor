@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/static/controls_power_insights.css?v=charge-story-20261204-source-evidence-v4">
     <script defer src="/static/dashboard.js"></script>
     <script defer src="/static/vendor/chart.umd.min.js"></script>
-    <script defer src="/static/controls.js?v=charge-story-20261204-source-evidence-v4"></script>
+    <script defer src="/static/controls.js?v=charge-story-20261204-source-evidence-v4-gap-tolerance"></script>
 </head>
 <body>
 
@@ -58,7 +58,7 @@
     <section class="dm-chart-section dm-charge-overview" aria-labelledby="chargeStateTitle">
         <div class="dm-charge-overview-head">
             <h2 class="dm-section-label" id="chargeStateTitle">CHARGING &amp; BATTERY · LAST <span id="charge-range-label">72h</span></h2>
-            <p>Stored measurements. Both charts use the same time axis; switching time is the first saved observation.</p>
+            <p>Stored measurements. Shared time axis. Idle-like sample intervals up to 60 min are connected for readability; otherwise the limit is 20 min. Lines do not prove continuous telemetry.</p>
         </div>
         <div class="dm-charge-primary-grid">
             <section class="dm-card dm-charge-card" aria-labelledby="chargeCurrentTitle">

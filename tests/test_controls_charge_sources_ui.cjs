@@ -153,3 +153,38 @@ test('for each known charging source the other coloured curve is exactly zero; u
   }
  }
 });
+
+// Adaptive visual gap tolerance (display only).
+test('idle Utility samples allow 30, 45 and 60 min on plots, but not over 60 min',()=>{
+ const h=harness(), quiet={battery_voltage:26.0};
+ for(const interval of [15,20,30,45,60,61]){
+  const left=row(5+interval,quiet),right=row(5,quiet);
+  assert.equal(h.api.isPlotGap(left,right),interval>60,String(interval));
+  const points=h.api._test.plot([left,right],r=>r.battery_voltage);
+  assert.equal(points.length,interval>60?3:2);
+ }
+});
+test('active, low-voltage, unknown and changing endpoints keep the original 20 min limit',()=>{
+ const h=harness(),left=row(40,{battery_voltage:26.0});
+ for(const change of [{battery_current_chg:2},{pv_power_w:100},{pv_power_w:null},
+  {battery_current_chg:null},{battery_voltage:25.4},{working_mode:'Invert Mode'},
+  {output_priority_raw:'SBU'},{output_priority_raw:null},{charger_priority:'solar_and_mains'}]){
+  const right=row(10,{battery_voltage:26.0,...change});
+  assert.equal(h.api.isPlotGap(left,right),true,JSON.stringify(change));
+  assert.equal(h.api.isPlotGap(right,left),false,'negative intervals are not gaps');
+ }
+ assert.equal(h.api.isPlotGap(left,row(20,{battery_current_chg:1,battery_voltage:26.0})),false);
+});
+test('relaxed idle gap joins all plot tracks but does not extend inferred setting spans',()=>{
+ const h=harness();
+ const rows=[row(50,{battery_voltage:26.0}),row(10,{battery_voltage:25.9})];
+ h.api.render({days:3,observations:rows,gaps:[]});
+ assert.equal(h.charts.length,3);
+ for(const key of ['source','output','pv']){
+  const c=chartOf(h,key);
+  assert.equal(c.data.datasets[0].data.length,2,key);
+  assert.ok(c.data.datasets[0].data.every(p=>p.y!==null),key);
+ }
+ assert.equal(h.api._test.segments(rows,3,now,r=>r.output_priority_raw).length,0,
+  'no continuous mode claim across a long idle interval');
+});
