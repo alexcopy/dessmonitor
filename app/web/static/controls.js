@@ -602,6 +602,14 @@
                 });ctx.restore();
             }};
         }
+        // Thin strokes; retain a small dot for a genuinely isolated sample.
+        function quietPointRadius(context) {
+            var points=context.dataset && context.dataset.data, i=context.dataIndex;
+            if (!points || !Number.isInteger(i) || !points[i] || points[i].y == null) return 0;
+            var left=i>0 && points[i-1] && points[i-1].y != null;
+            var right=i+1<points.length && points[i+1] && points[i+1].y != null;
+            return !left && !right ? 1.6 : 0;
+        }
         function drawCharts(arr, days, now, changelist, telemetryGaps) {
             if (typeof Chart !== 'function') {
                 set('charge-ui-status','Chart.js did not load. The event and mode tables are still available.');return;
@@ -625,11 +633,11 @@
                 }).map(function(ev){return {x:ts(ev.row.time),y:ev.row.battery_voltage,title:ev.title};});
                 cfg={type:'line',plugins:[plugin],data:{datasets:[
                     {label:'Battery voltage (V)',data:plot(arr,function(r){return positive(r.battery_voltage);}),
-                        yAxisID:'v',borderColor:'#2ec3a3',borderWidth:2.7,pointRadius:1.8,pointHoverRadius:5,spanGaps:false,tension:0},
+                        yAxisID:'v',borderColor:'#2ec3a3',borderWidth:1.35,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,spanGaps:false,tension:0},
                     {label:'Battery charge (A)',data:plot(arr,function(r){return positive(r.battery_current_chg);}),
                         yAxisID:'amps',hidden:true,borderColor:'#ffca62',pointRadius:0,spanGaps:false,tension:0},
                     {label:'Charger setting changed',data:voltageMarkers,yAxisID:'v',showLine:false,
-                        pointStyle:'triangle',pointRadius:6,pointHoverRadius:8,borderColor:'#bc9bff',backgroundColor:'#bc9bff'}
+                        pointStyle:'triangle',pointRadius:4,pointHoverRadius:6,borderColor:'#bc9bff',backgroundColor:'#bc9bff'}
                 ]},options:chartBase(days,now,gaps)};
                 cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
                 cfg.options.scales.v={position:'left',title:{display:true,text:'Battery voltage (V)',color:'#2ec3a3'},
@@ -646,9 +654,9 @@
             if(canvas){
                 cfg={type:'line',plugins:[plugin],data:{datasets:[
                     {label:'PV input (W)',data:plot(arr,function(r){return positive(r.pv_power_w);}),
-                        borderColor:'#64b5f6',borderWidth:2,pointRadius:1,spanGaps:false,tension:0},
+                        borderColor:'#64b5f6',borderWidth:1.15,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,spanGaps:false,tension:0},
                     {label:'AC output load (W)',data:plot(arr,function(r){return positive(r.output_power_w);}),
-                        borderColor:'#ffd060',backgroundColor:'rgba(255,208,96,.08)',borderWidth:3,pointRadius:1.5,spanGaps:false,tension:0}
+                        borderColor:'#ffd060',backgroundColor:'rgba(255,208,96,.08)',borderWidth:1.45,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,spanGaps:false,tension:0}
                 ]},options:chartBase(days,now,gaps)};
                 cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
                 cfg.options.scales.y={beginAtZero:true,title:{display:true,text:'Power (W)',color:'#bac5ce'},
@@ -663,12 +671,12 @@
                 cfg={type:'line',plugins:[plugin,mainsPermissionPlugin(arr)],data:{datasets:[
                     {label:'Utility charge · likely (A)',data:plot(arr,function(r){return sourceCurrent(r,'utility');}),
                         borderColor:'#ff39b9',backgroundColor:'rgba(255,57,185,.15)',fill:true,
-                        borderWidth:3.7,pointRadius:2,pointHoverRadius:6,stepped:'after',spanGaps:false,tension:0},
+                        borderWidth:1.8,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,stepped:'after',spanGaps:false,tension:0},
                     {label:'Solar charge · likely (A)',data:plot(arr,function(r){return sourceCurrent(r,'solar');}),
                         borderColor:'#ffd36a',backgroundColor:'rgba(255,211,106,.04)',fill:false,
-                        borderWidth:1.9,pointRadius:1,pointHoverRadius:5,stepped:'after',spanGaps:false,tension:0},
+                        borderWidth:1.1,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,stepped:'after',spanGaps:false,tension:0},
                     {label:'Battery charge · source unknown (A)',data:plot(arr,function(r){return sourceCurrent(r,'unknown');}),
-                        borderColor:'#9aa7b5',borderDash:[5,4],borderWidth:2,pointRadius:2,stepped:'after',
+                        borderColor:'#9aa7b5',borderDash:[5,4],borderWidth:1.3,pointRadius:quietPointRadius,pointBorderWidth:0,pointHoverRadius:4,stepped:'after',
                         spanGaps:false,tension:0,fill:false}
                 ]},options:chartBase(days,now,gaps)};
                 cfg.options.plugins.telemetryGaps={gaps:telemetryGaps||[]};
